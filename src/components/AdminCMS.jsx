@@ -149,6 +149,39 @@ import {
 import RichTextEditor from './RichTextEditor';
 import { compressImage } from '../utils/imageCompressor';
 
+const escapeHtmlAttr = (str = '') =>
+  String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const escapeHtmlText = (str = '') =>
+  String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const getCleanEditorHtml = (el) => {
+  if (!el) return '';
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll('img').forEach((img) => {
+    img.classList.remove('editor-selected-image');
+    if (img.style) {
+      img.style.removeProperty('outline');
+      img.style.removeProperty('outline-offset');
+      if (img.getAttribute('style') === '') {
+        img.removeAttribute('style');
+      }
+    }
+    if (img.getAttribute('class') === '') {
+      img.removeAttribute('class');
+    }
+  });
+  return clone.innerHTML;
+};
+
 // Helper to generate clean, high-contrast HTML for PDF Books library page
 export const generatePdfBooksPageHtml = (books = []) => {
   return `
@@ -1034,7 +1067,7 @@ export default function AdminCMS({
 
   // Save Attachment Details (Alt, Title, Caption, Description)
   const handleSaveAttachmentDetails = (e) => {
-    if (e) e.preventDefault();
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     if (!activeAttachmentModalItem) return;
     setIsSavingAttachment(true);
 
@@ -1381,8 +1414,8 @@ export default function AdminCMS({
     setAutoSaveStatus('saving');
     autoSaveTimerRef.current = setTimeout(() => {
       try {
-        const draftContent = editorMode === 'visual' && visualEditorRef.current 
-          ? visualEditorRef.current.innerHTML 
+        const draftContent = editorMode === 'visual' && visualEditorRef.current
+          ? getCleanEditorHtml(visualEditorRef.current)
           : articleForm.content;
         const draft = { ...articleForm, content: draftContent, savedAt: new Date().toISOString() };
         localStorage.setItem('tabeeb_article_draft', JSON.stringify(draft));
@@ -1414,6 +1447,8 @@ export default function AdminCMS({
   const [showSpecialChars, setShowSpecialChars] = useState(false);
   const [showMediaModal, setShowMediaModal] = useState(false);
   const [showFormModal, setShowFormModal] = useState(false);
+  const [showLinkModal, setShowLinkModal] = useState(false);
+  const [linkForm, setLinkForm] = useState({ url: 'https://', text: '', openInNewTab: true, isEditing: false });
   const [showFindReplaceModal, setShowFindReplaceModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [activeMenuDropdown, setActiveMenuDropdown] = useState(null); // 'file', 'edit', 'view', 'insert', 'format', 'tools', 'table'
@@ -1424,12 +1459,14 @@ export default function AdminCMS({
 
   // Media Modal state & selection
   const [mediaTab, setMediaTab] = useState('library'); // 'library', 'upload', 'url', 'stock'
-  const [mediaModalTarget, setMediaModalTarget] = useState('editor'); // 'editor', 'featured_image', 'page_featured_image'
+  const [mediaModalTarget, setMediaModalTarget] = useState('editor'); // 'editor', 'page_editor', 'featured_image', 'page_featured_image', 'replace_editor_image'
   const [selectedMediaModalItem, setSelectedMediaModalItem] = useState(null);
   const [mediaModalSearch, setMediaModalSearch] = useState('');
   const [mediaModalFilter, setMediaModalFilter] = useState('all'); // 'all', 'attached', 'unattached', 'articles', 'doctors', 'uploads'
   const [mediaModalSort, setMediaModalSort] = useState('latest'); // 'latest', 'oldest', 'name_asc', 'name_desc'
   const [mediaUrlInput, setMediaUrlInput] = useState('');
+  const [mediaUrlPreviewError, setMediaUrlPreviewError] = useState(false);
+  const [isMediaDragOver, setIsMediaDragOver] = useState(false);
   const [mediaAlignment, setMediaAlignment] = useState('center'); // 'center', 'right', 'left', 'full'
   const [mediaCaption, setMediaCaption] = useState('');
   const [mediaWidth, setMediaWidth] = useState('100%');
@@ -1820,20 +1857,58 @@ export default function AdminCMS({
     }
     document.execCommand(command, false, value);
     if (pageVisualEditorRef.current) {
-      setPageForm(prev => ({ ...prev, content: pageVisualEditorRef.current.innerHTML }));
+      const html = getCleanEditorHtml(pageVisualEditorRef.current);
+      setPageForm(prev => ({ ...prev, content: html }));
     }
   };
 
   // Handle Inline Image Upload into Page Content
-  const handlePageInlineImageUpload = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (uploadEvent) => {
-        execPageCmd('insertHTML', `<img src="${uploadEvent.target.result}" alt="" style="max-width:100%; border-radius:1rem; margin:1rem auto; display:block;" />`);
-        showNotification('تصویر صفحے کے اندر کامیابی سے شامل ہو گئی!');
+  const handlePageInlineImageUpload = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    showNotification('تصویر کمپریس اور اپلوڈ کی جا رہی ہے...');
+    try {
+      const comp = await compressImage(file, { maxDimension: 1400, quality: 0.85 });
+      const attachedDescription = `صفحہ مواد: ${pageForm.title || 'صفحہ'}`;
+      const uploadedUrl = (await uploadImageApi(comp.dataUrl || comp.file, {
+        name: file.name,
+        attachedTo: attachedDescription,
+        source: 'page_inline_image'
+      })) || comp.dataUrl;
+
+      const newMedia = {
+        id: 'media-pg-inline-' + Date.now() + '-' + Math.random().toString(36).substr(2, 5),
+        url: uploadedUrl,
+        name: file.name,
+        date: new Date().toISOString().split('T')[0].replace(/-/g, '/'),
+        attachedTo: attachedDescription,
+        source: 'page_inline_image'
       };
-      reader.readAsDataURL(file);
+
+      setMediaList(prev => {
+        const safePrev = Array.isArray(prev) ? prev : [];
+        const seen = new Set(safePrev.map(m => m && m.url));
+        if (seen.has(uploadedUrl)) return safePrev;
+        const updated = [newMedia, ...safePrev];
+        saveMediaApi(updated);
+        try {
+          localStorage.setItem('tabeeb_media_library', JSON.stringify(updated.slice(0, 300)));
+        } catch (err) {}
+        return updated;
+      });
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tabeeb:media-updated', { detail: newMedia }));
+      }
+
+      const imgHtml = `<img src="${escapeHtmlAttr(uploadedUrl)}" alt="${escapeHtmlAttr(file.name)}" style="width: 100%; margin: 1.5rem auto; display: block; border-radius: 16px;" /><p><br></p>`;
+      insertHtmlAtCursor(imgHtml, 'page');
+      showNotification('تصویر صفحے کے اندر کامیابی سے شامل ہو گئی اور میڈیا لائبریری میں محفوظ ہو گئی!');
+    } catch (err) {
+      console.error('Page inline image upload error:', err);
+      showNotification('تصویر اپلوڈ کرنے میں مسئلہ آیا: ' + (err?.message || 'دوبارہ کوشش کریں'));
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -2246,6 +2321,7 @@ export default function AdminCMS({
   };
 
   const savedSelectionRef = useRef(null); // Saves exact caret/cursor position!
+  const activeLinkElementRef = useRef(null); // Tracks existing <a> element when editing link
   const fileInputRef = useRef(null);
   const mediaFileInputRef = useRef(null);
   const replaceImageFileInputRef = useRef(null);
@@ -2317,15 +2393,32 @@ export default function AdminCMS({
     } catch (e) {}
   };
 
-  const restoreSelection = () => {
+  const restoreSelection = (fallbackToEnd = false) => {
     const el = getActiveEditorElement();
     if (!el) return false;
     el.focus();
     if (savedSelectionRef.current) {
       try {
+        const container = savedSelectionRef.current.commonAncestorContainer;
+        if (el.contains(container) || container === el) {
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+          return true;
+        }
+      } catch (e) {
+        // fallback below
+      }
+    }
+    if (fallbackToEnd) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
         const sel = window.getSelection();
         sel.removeAllRanges();
-        sel.addRange(savedSelectionRef.current);
+        sel.addRange(range);
+        savedSelectionRef.current = range.cloneRange();
         return true;
       } catch (e) {
         return false;
@@ -2334,15 +2427,161 @@ export default function AdminCMS({
     return false;
   };
 
+  const insertHtmlAtCursor = (html, targetEditor = null) => {
+    const isPage = targetEditor === 'page' || (targetEditor === null && adminTab === 'new-page');
+    const currentMode = isPage ? pageEditorMode : editorMode;
+
+    if (currentMode === 'code') {
+      if (isPage) {
+        setPageForm(prev => ({ ...prev, content: (prev.content || '') + '\n' + html }));
+      } else {
+        setArticleForm(prev => ({ ...prev, content: (prev.content || '') + '\n' + html }));
+      }
+      return true;
+    }
+
+    if (currentMode === 'preview') {
+      if (isPage) {
+        setPageForm(prev => ({ ...prev, content: (prev.content || '') + '\n' + html }));
+        setPageEditorMode('visual');
+      } else {
+        setArticleForm(prev => ({ ...prev, content: (prev.content || '') + '\n' + html }));
+        setEditorMode('visual');
+      }
+      return true;
+    }
+
+    const activeEl = isPage ? pageVisualEditorRef.current : visualEditorRef.current;
+    if (!activeEl) return false;
+
+    activeEl.focus();
+    let restored = false;
+    if (savedSelectionRef.current) {
+      try {
+        const container = savedSelectionRef.current.commonAncestorContainer;
+        if (activeEl.contains(container) || container === activeEl) {
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+          restored = true;
+        }
+      } catch (e) {}
+    }
+
+    if (!restored) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(activeEl);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        savedSelectionRef.current = range.cloneRange();
+      } catch (e) {}
+    }
+
+    const beforeHtml = activeEl.innerHTML;
+    let inserted = false;
+    try {
+      inserted = document.execCommand('insertHTML', false, html);
+    } catch (e) {
+      inserted = false;
+    }
+
+    if (!inserted && activeEl.innerHTML === beforeHtml) {
+      try {
+        const sel = window.getSelection();
+        const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : document.createRange();
+        if (!sel || sel.rangeCount === 0) {
+          range.selectNodeContents(activeEl);
+          range.collapse(false);
+        }
+        range.deleteContents();
+        const fragment = range.createContextualFragment(html);
+        const lastNode = fragment.lastChild;
+        range.insertNode(fragment);
+        if (lastNode) {
+          const newRange = document.createRange();
+          newRange.setStartAfter(lastNode);
+          newRange.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(newRange);
+        }
+      } catch (e) {
+        activeEl.insertAdjacentHTML('beforeend', html);
+      }
+    }
+
+    const cleanHtml = getCleanEditorHtml(activeEl);
+    if (isPage) {
+      setPageForm(prev => ({ ...prev, content: cleanHtml }));
+    } else {
+      setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+    }
+    saveCurrentSelection();
+    if (!isPage) {
+      setTimeout(updateActiveFormats, 50);
+    }
+    return true;
+  };
+
+  const openMediaModal = (target = 'editor', initialTab = 'library') => {
+    if (target === 'editor' || target === 'page_editor') {
+      saveCurrentSelection();
+    }
+    setMediaModalTarget(target);
+    setMediaTab(initialTab);
+    setSelectedMediaModalItem(null);
+    setMediaUrlInput('');
+    setMediaUrlPreviewError(false);
+    setMediaCaption('');
+    setMediaModalSearch('');
+    setIsMediaDragOver(false);
+    setShowMediaModal(true);
+  };
+
+  const closeMediaModal = () => {
+    setShowMediaModal(false);
+    setSelectedMediaModalItem(null);
+    setMediaUrlInput('');
+    setMediaUrlPreviewError(false);
+    setMediaCaption('');
+    setIsMediaDragOver(false);
+    setMediaModalTarget('editor');
+  };
+
+  const toggleBlockquote = () => {
+    const isPage = adminTab === 'new-page';
+    const currentMode = isPage ? pageEditorMode : editorMode;
+    if (currentMode !== 'visual') return;
+    const activeEl = getActiveEditorElement();
+    if (!activeEl) return;
+    restoreSelection(true);
+    let insideBlockquote = false;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      let node = sel.anchorNode;
+      while (node && node !== activeEl) {
+        if (node.nodeType === 1 && node.tagName?.toUpperCase() === 'BLOCKQUOTE') {
+          insideBlockquote = true;
+          break;
+        }
+        node = node.parentNode;
+      }
+    }
+    execCmd('formatBlock', insideBlockquote ? '<p>' : '<blockquote>');
+  };
+
   const execUniversalCmd = (command, value = null) => {
     restoreSelection();
     document.execCommand(command, false, value);
     const el = getActiveEditorElement();
     if (el) {
+      const cleanHtml = getCleanEditorHtml(el);
       if (adminTab === 'new-page') {
-        setPageForm(prev => ({ ...prev, content: el.innerHTML }));
+        setPageForm(prev => ({ ...prev, content: cleanHtml }));
       } else {
-        setArticleForm(prev => ({ ...prev, content: el.innerHTML }));
+        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
       }
     }
     saveCurrentSelection();
@@ -2796,18 +3035,57 @@ export default function AdminCMS({
     }
   }, [adminTab, editingArticleId, editorMode]);
 
-  // Close menus on outside click
+  // Close menus on outside click & Escape key
   useEffect(() => {
     const handleGlobalClick = () => {
       setActiveMenuDropdown(null);
+      setShowBoxMenu(false);
+      setShowPageBoxMenu(false);
+      setShowTableMenu(false);
+      setShowSpecialChars(false);
+      setShowColorPalette(false);
+      setShowBgPalette(false);
+      setShowPageColorPalette(false);
+      setShowPageBgPalette(false);
+    };
+    const handleGlobalKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setActiveMenuDropdown(null);
+        setShowBoxMenu(false);
+        setShowPageBoxMenu(false);
+        setShowTableMenu(false);
+        setShowSpecialChars(false);
+        setShowColorPalette(false);
+        setShowBgPalette(false);
+        setShowPageColorPalette(false);
+        setShowPageBgPalette(false);
+        setShowFormModal(false);
+        setShowLinkModal(false);
+        activeLinkElementRef.current = null;
+        setShowFindReplaceModal(false);
+        setShowShortcutsModal(false);
+        setShowMediaModal(false);
+        setSelectedMediaModalItem(null);
+        setMediaModalTarget('editor');
+      }
     };
     window.addEventListener('click', handleGlobalClick);
-    return () => window.removeEventListener('click', handleGlobalClick);
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener('click', handleGlobalClick);
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+    };
   }, []);
 
   // Open New Article Editor
   const handleOpenNewArticle = () => {
     setSelectedImgElement(null);
+    if (selectedImgElement) {
+      selectedImgElement.classList.remove('editor-selected-image');
+    }
+    setSelectedImgElement(null);
+    savedSelectionRef.current = null;
+    setMediaModalTarget('editor');
     setEditingArticleId(null);
     setIsEditingSlug(false);
     setTempSlug('');
@@ -2836,6 +3114,12 @@ export default function AdminCMS({
   // Open Edit Article (Safe & Robust)
   const handleEditArticle = (art) => {
     setSelectedImgElement(null);
+    if (selectedImgElement) {
+      selectedImgElement.classList.remove('editor-selected-image');
+    }
+    setSelectedImgElement(null);
+    savedSelectionRef.current = null;
+    setMediaModalTarget('editor');
     setEditingArticleId(art.id);
     setIsEditingSlug(false);
     setEditorFont('nastaliq');
@@ -2903,8 +3187,8 @@ export default function AdminCMS({
   };
 
   // Save Article (Create or Update)
-  const handleSaveArticle = (e) => {
-    if (e) e.preventDefault();
+  const handleSaveArticle = (e, overrideStatus = null) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     if (!articleForm.title.trim()) {
       alert('براہ کرم مضمون کا عنوان درج کریں');
       return;
@@ -2912,13 +3196,17 @@ export default function AdminCMS({
 
     // Clean any editor selection outline before saving
     if (selectedImgElement) {
-      selectedImgElement.style.outline = 'none';
+      selectedImgElement.classList.remove('editor-selected-image');
+      if (selectedImgElement.style) {
+        selectedImgElement.style.removeProperty('outline');
+        selectedImgElement.style.removeProperty('outline-offset');
+      }
       setSelectedImgElement(null);
     }
 
     let finalContent = articleForm.content;
     if (editorMode === 'visual' && visualEditorRef.current) {
-      finalContent = visualEditorRef.current.innerHTML;
+      finalContent = getCleanEditorHtml(visualEditorRef.current);
     }
 
     const catObj = CATEGORIES.find(c => c.id === articleForm.category || c.slug === articleForm.category) ||
@@ -2928,7 +3216,7 @@ export default function AdminCMS({
       ? articleForm.categories 
       : [categoryName];
 
-    const targetStatus = articleForm.status || 'published';
+    const targetStatus = overrideStatus || articleForm.status || 'published';
     const isScheduled = targetStatus === 'scheduled';
     let finalScheduledAt = articleForm.scheduledAt || '';
     if (isScheduled && !finalScheduledAt) {
@@ -3132,7 +3420,7 @@ export default function AdminCMS({
 
   // Handle Selecting Image from Media Modal as Featured Image or Page Image
   const handleSelectImageFromMediaModal = (imageUrl = null) => {
-    const finalUrl = imageUrl || (selectedMediaModalItem && selectedMediaModalItem.url) || mediaUrlInput;
+    const finalUrl = imageUrl || (mediaTab === 'url' ? mediaUrlInput.trim() : selectedMediaModalItem?.url) || mediaUrlInput.trim();
     if (!finalUrl) {
       alert('براہ کرم پہلے کوئی تصویر منتخب کریں');
       return;
@@ -3145,19 +3433,17 @@ export default function AdminCMS({
         imageType: 'url'
       }));
       showNotification('فیچرڈ تصویر میڈیا لائبریری سے کامیابی سے منتخب ہو گئی!');
+      closeMediaModal();
     } else if (mediaModalTarget === 'page_featured_image') {
       setPageForm(prev => ({
         ...prev,
         featuredImage: finalUrl
       }));
       showNotification('صفحے کی نمایاں تصویر کامیابی سے منتخب ہو گئی!');
+      closeMediaModal();
     } else {
       handleInsertMediaFromModal(finalUrl);
-      return;
     }
-
-    setShowMediaModal(false);
-    setSelectedMediaModalItem(null);
   };
 
   // Logo File Upload Handler for Settings
@@ -3234,23 +3520,37 @@ export default function AdminCMS({
     const isPage = adminTab === 'new-page';
     const currentMode = isPage ? pageEditorMode : editorMode;
     if (currentMode !== 'visual') return;
-    restoreSelection();
+    restoreSelection(true);
     document.execCommand(command, false, value);
     const el = getActiveEditorElement();
     if (el) {
+      const cleanHtml = getCleanEditorHtml(el);
       if (isPage) {
-        setPageForm(prev => ({ ...prev, content: el.innerHTML }));
+        setPageForm(prev => ({ ...prev, content: cleanHtml }));
       } else {
-        setArticleForm(prev => ({ ...prev, content: el.innerHTML }));
+        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
       }
     }
     saveCurrentSelection();
-    setTimeout(updateActiveFormats, 50);
+    if (!isPage) {
+      setTimeout(updateActiveFormats, 50);
+    }
   };
 
   // =========================================================
   // INTERACTIVE IMAGE SELECTION & EDITING METHODS
   // =========================================================
+  const syncSelectedImageEditor = (imgEl) => {
+    if (!imgEl) return;
+    if (pageVisualEditorRef.current && pageVisualEditorRef.current.contains(imgEl)) {
+      const cleanHtml = getCleanEditorHtml(pageVisualEditorRef.current);
+      setPageForm(prev => ({ ...prev, content: cleanHtml }));
+    } else if (visualEditorRef.current) {
+      const cleanHtml = getCleanEditorHtml(visualEditorRef.current);
+      setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+    }
+  };
+
   const handleEditorClick = (e) => {
     // Check if clicked element is an <img>
     if (e.target && e.target.tagName === 'IMG') {
@@ -3259,19 +3559,25 @@ export default function AdminCMS({
 
       // Remove outline from previous image
       if (selectedImgElement && selectedImgElement !== img) {
-        selectedImgElement.style.outline = 'none';
+        selectedImgElement.classList.remove('editor-selected-image');
+        if (selectedImgElement.style) {
+          selectedImgElement.style.removeProperty('outline');
+          selectedImgElement.style.removeProperty('outline-offset');
+        }
       }
 
-      // Add prominent blue selection outline
-      img.style.outline = '4px solid #2563eb';
-      img.style.outlineOffset = '3px';
+      // Add prominent blue selection outline via CSS class (stripped automatically on save)
+      img.classList.add('editor-selected-image');
       img.style.cursor = 'pointer';
 
       setSelectedImgElement(img);
 
+      const figureEl = img.closest('figure');
+      const container = figureEl || img;
+
       // Determine width
       let widthNum = 100;
-      const w = img.style.width || '100%';
+      const w = container.style.width || img.style.width || '100%';
       if (w.includes('%')) {
         widthNum = parseInt(w) || 100;
       } else if (w.includes('px')) {
@@ -3280,9 +3586,12 @@ export default function AdminCMS({
 
       // Determine alignment
       let align = 'center';
-      if (img.style.float === 'right') align = 'right';
-      else if (img.style.float === 'left') align = 'left';
+      if (container.style.float === 'right') align = 'right';
+      else if (container.style.float === 'left') align = 'left';
       else if (w === '100%') align = 'full';
+
+      const figcaptionEl = figureEl ? figureEl.querySelector('figcaption') : null;
+      const captionText = figcaptionEl ? (figcaptionEl.textContent || '').trim() : (img.getAttribute('data-caption') || '');
 
       setSelectedImgProps({
         src: img.src,
@@ -3291,12 +3600,16 @@ export default function AdminCMS({
         align: align,
         borderRadius: img.style.borderRadius || '16px',
         border: img.style.border || 'none',
-        caption: img.getAttribute('data-caption') || ''
+        caption: captionText
       });
     } else {
       // If clicked elsewhere, deselect image
       if (selectedImgElement) {
-        selectedImgElement.style.outline = 'none';
+        selectedImgElement.classList.remove('editor-selected-image');
+        if (selectedImgElement.style) {
+          selectedImgElement.style.removeProperty('outline');
+          selectedImgElement.style.removeProperty('outline-offset');
+        }
         setSelectedImgElement(null);
       }
     }
@@ -3307,44 +3620,51 @@ export default function AdminCMS({
   const applyImageWidth = (percent) => {
     if (!selectedImgElement) return;
     const widthStr = `${percent}%`;
-    selectedImgElement.style.width = widthStr;
-    selectedImgElement.removeAttribute('width');
-    
-    setSelectedImgProps(prev => ({ ...prev, widthPercent: percent }));
-    if (visualEditorRef.current) {
-      setArticleForm(prev => ({ ...prev, content: visualEditorRef.current.innerHTML }));
+    const figureEl = selectedImgElement.closest('figure');
+    const container = figureEl || selectedImgElement;
+    container.style.width = widthStr;
+    container.removeAttribute('width');
+    if (figureEl) {
+      selectedImgElement.style.width = '100%';
+      selectedImgElement.removeAttribute('width');
     }
+
+    setSelectedImgProps(prev => ({ ...prev, widthPercent: percent }));
+    syncSelectedImageEditor(selectedImgElement);
     showNotification(`تصویر کا سائز: ${percent}%`);
   };
 
   // Apply Image Alignment
   const applyImageAlign = (align) => {
     if (!selectedImgElement) return;
+    const figureEl = selectedImgElement.closest('figure');
+    const container = figureEl || selectedImgElement;
 
     if (align === 'right') {
-      selectedImgElement.style.float = 'right';
-      selectedImgElement.style.margin = '0 0 1rem 1.5rem';
-      selectedImgElement.style.display = 'inline-block';
+      container.style.float = 'right';
+      container.style.margin = '0 0 1rem 1.5rem';
+      container.style.display = figureEl ? 'block' : 'inline-block';
     } else if (align === 'left') {
-      selectedImgElement.style.float = 'left';
-      selectedImgElement.style.margin = '0 1.5rem 1rem 0';
-      selectedImgElement.style.display = 'inline-block';
+      container.style.float = 'left';
+      container.style.margin = '0 1.5rem 1rem 0';
+      container.style.display = figureEl ? 'block' : 'inline-block';
     } else if (align === 'center') {
-      selectedImgElement.style.float = 'none';
-      selectedImgElement.style.margin = '1.5rem auto';
-      selectedImgElement.style.display = 'block';
+      container.style.float = 'none';
+      container.style.margin = '1.5rem auto';
+      container.style.display = 'block';
     } else if (align === 'full') {
-      selectedImgElement.style.float = 'none';
-      selectedImgElement.style.margin = '1.5rem auto';
-      selectedImgElement.style.display = 'block';
-      selectedImgElement.style.width = '100%';
+      container.style.float = 'none';
+      container.style.margin = '1.5rem auto';
+      container.style.display = 'block';
+      container.style.width = '100%';
+      if (figureEl) {
+        selectedImgElement.style.width = '100%';
+      }
       setSelectedImgProps(prev => ({ ...prev, widthPercent: 100 }));
     }
 
     setSelectedImgProps(prev => ({ ...prev, align }));
-    if (visualEditorRef.current) {
-      setArticleForm(prev => ({ ...prev, content: visualEditorRef.current.innerHTML }));
-    }
+    syncSelectedImageEditor(selectedImgElement);
     showNotification(
       align === 'center' ? 'تصویر درمیان میں سیٹ ہوئی' :
       align === 'right' ? 'تصویر دائیں طرف لپٹی ہوئی (Float Right)' :
@@ -3357,66 +3677,181 @@ export default function AdminCMS({
     if (!selectedImgElement) return;
     selectedImgElement.style.borderRadius = radius;
     setSelectedImgProps(prev => ({ ...prev, borderRadius: radius }));
-    if (visualEditorRef.current) {
-      setArticleForm(prev => ({ ...prev, content: visualEditorRef.current.innerHTML }));
+    syncSelectedImageEditor(selectedImgElement);
+  };
+
+  // Update Selected Image Alt Text
+  const applyImageAlt = (newAlt) => {
+    if (!selectedImgElement) return;
+    selectedImgElement.alt = newAlt;
+    setSelectedImgProps(prev => ({ ...prev, alt: newAlt }));
+    syncSelectedImageEditor(selectedImgElement);
+  };
+
+  // Update or Create/Remove Caption for Selected Image
+  const applyImageCaption = (newCaption) => {
+    if (!selectedImgElement) return;
+    const trimmed = newCaption;
+    const existingFigure = selectedImgElement.closest('figure');
+
+    if (trimmed.trim()) {
+      selectedImgElement.setAttribute('data-caption', trimmed);
+      if (existingFigure) {
+        let cap = existingFigure.querySelector('figcaption');
+        if (!cap) {
+          cap = document.createElement('figcaption');
+          existingFigure.appendChild(cap);
+        }
+        cap.textContent = trimmed;
+      } else if (selectedImgElement.parentNode) {
+        const figure = document.createElement('figure');
+        figure.className = 'my-4';
+        figure.style.width = selectedImgElement.style.width || '100%';
+        figure.style.float = selectedImgElement.style.float || 'none';
+        figure.style.margin = selectedImgElement.style.margin || '1.5rem auto';
+        figure.style.display = 'block';
+
+        selectedImgElement.parentNode.insertBefore(figure, selectedImgElement);
+        figure.appendChild(selectedImgElement);
+
+        selectedImgElement.style.width = '100%';
+        selectedImgElement.style.float = 'none';
+        selectedImgElement.style.margin = '0 auto';
+        selectedImgElement.style.display = 'block';
+
+        const cap = document.createElement('figcaption');
+        cap.textContent = trimmed;
+        figure.appendChild(cap);
+      }
+    } else {
+      selectedImgElement.removeAttribute('data-caption');
+      if (existingFigure) {
+        const cap = existingFigure.querySelector('figcaption');
+        if (cap) cap.remove();
+        if (existingFigure.parentNode) {
+          selectedImgElement.style.width = existingFigure.style.width || '100%';
+          selectedImgElement.style.float = existingFigure.style.float || 'none';
+          selectedImgElement.style.margin = existingFigure.style.margin || '1.5rem auto';
+          selectedImgElement.style.display = existingFigure.style.float && existingFigure.style.float !== 'none' ? 'inline-block' : 'block';
+          existingFigure.parentNode.insertBefore(selectedImgElement, existingFigure);
+          existingFigure.remove();
+        }
+      }
     }
+
+    setSelectedImgProps(prev => ({ ...prev, caption: newCaption }));
+    syncSelectedImageEditor(selectedImgElement);
   };
 
   // Delete Selected Image
   const handleDeleteSelectedImage = () => {
     if (!selectedImgElement) return;
-    selectedImgElement.remove();
+    const ownerEditor = (pageVisualEditorRef.current && pageVisualEditorRef.current.contains(selectedImgElement))
+      ? pageVisualEditorRef.current
+      : visualEditorRef.current;
+    const container = selectedImgElement.closest('figure') || selectedImgElement;
+    container.remove();
     setSelectedImgElement(null);
-    if (visualEditorRef.current) {
-      setArticleForm(prev => ({ ...prev, content: visualEditorRef.current.innerHTML }));
+    if (ownerEditor) {
+      const cleanHtml = getCleanEditorHtml(ownerEditor);
+      if (ownerEditor === pageVisualEditorRef.current) {
+        setPageForm(prev => ({ ...prev, content: cleanHtml }));
+      } else {
+        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+      }
     }
     showNotification('تصویر مضمون سے حذف کر دی گئی');
   };
 
-  // Replace Selected Image from Computer
-  const handleReplaceImageUpload = (e) => {
-    const file = e.target.files[0];
-    if (file && selectedImgElement) {
-      const reader = new FileReader();
-      reader.onload = (uploadEvent) => {
-        selectedImgElement.src = uploadEvent.target.result;
-        setSelectedImgProps(prev => ({ ...prev, src: uploadEvent.target.result }));
-        if (visualEditorRef.current) {
-          setArticleForm(prev => ({ ...prev, content: visualEditorRef.current.innerHTML }));
-        }
-        showNotification('تصویر کامیابی کے ساتھ تبدیل کر دی گئی');
+  // Replace Selected Image from Computer (Compress, Upload & Sync Media Library)
+  const handleReplaceImageUpload = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !selectedImgElement) return;
+    showNotification('نئی تصویر کمپریس اور اپلوڈ کی جا رہی ہے...');
+    try {
+      const comp = await compressImage(file, { maxDimension: 1400, quality: 0.85 });
+      const attachedDescription = adminTab === 'new-page'
+        ? `صفحہ مواد: ${pageForm.title || 'صفحہ'}`
+        : `مضمون: ${articleForm.title || 'مضمون مواد'}`;
+      const uploadedUrl = (await uploadImageApi(comp.dataUrl || comp.file, {
+        name: file.name,
+        attachedTo: attachedDescription,
+        source: 'editor_replace'
+      })) || comp.dataUrl;
+
+      const newMedia = {
+        id: 'media-rep-' + Date.now() + '-' + Math.random().toString(36).substr(2, 5),
+        url: uploadedUrl,
+        name: file.name,
+        date: new Date().toISOString().split('T')[0].replace(/-/g, '/'),
+        attachedTo: attachedDescription,
+        source: 'editor_replace'
       };
-      reader.readAsDataURL(file);
+
+      setMediaList(prev => {
+        const safePrev = Array.isArray(prev) ? prev : [];
+        const seen = new Set(safePrev.map(m => m && m.url));
+        if (seen.has(uploadedUrl)) return safePrev;
+        const updated = [newMedia, ...safePrev];
+        saveMediaApi(updated);
+        try {
+          localStorage.setItem('tabeeb_media_library', JSON.stringify(updated.slice(0, 300)));
+        } catch (err) {}
+        return updated;
+      });
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tabeeb:media-updated', { detail: newMedia }));
+      }
+
+      selectedImgElement.src = uploadedUrl;
+      setSelectedImgProps(prev => ({ ...prev, src: uploadedUrl }));
+      syncSelectedImageEditor(selectedImgElement);
+      showNotification('تصویر کامیابی کے ساتھ تبدیل ہو گئی اور میڈیا لائبریری میں محفوظ ہو گئی');
+    } catch (err) {
+      console.error('Replace image upload error:', err);
+      showNotification('تصویر تبدیل کرنے میں مسئلہ آیا: ' + (err?.message || 'دوبارہ کوشش کریں'));
+    } finally {
+      if (replaceImageFileInputRef.current) replaceImageFileInputRef.current.value = '';
     }
   };
-
-
 
   // Text Direction Handler (RTL / LTR)
   const setDirection = (dir) => {
     const activeEl = getActiveEditorElement();
-    if (activeEl) {
-      activeEl.focus();
-      const selection = window.getSelection();
-      if (selection && selection.rangeCount > 0) {
-        let node = selection.anchorNode;
-        while (node && node !== activeEl) {
-          if (node.nodeType === 1) {
-            node.setAttribute('dir', dir);
-            node.style.textAlign = dir === 'rtl' ? 'right' : 'left';
-            break;
-          }
-          node = node.parentNode;
+    if (!activeEl) return;
+    restoreSelection(false);
+    const selection = window.getSelection();
+    let appliedToBlock = false;
+    if (selection && selection.rangeCount > 0) {
+      let node = selection.anchorNode;
+      while (node && node !== activeEl) {
+        if (node.nodeType === 1) {
+          node.setAttribute('dir', dir);
+          node.style.textAlign = dir === 'rtl' ? 'right' : 'left';
+          appliedToBlock = true;
+          break;
         }
+        node = node.parentNode;
       }
-      showNotification(dir === 'rtl' ? 'سمت: دائیں سے بائیں (RTL)' : 'سمت: بائیں سے دائیں (LTR)');
     }
+    if (!appliedToBlock) {
+      activeEl.setAttribute('dir', dir);
+      activeEl.style.textAlign = dir === 'rtl' ? 'right' : 'left';
+    }
+    const cleanHtml = getCleanEditorHtml(activeEl);
+    if (adminTab === 'new-page') {
+      setPageForm(prev => ({ ...prev, content: cleanHtml }));
+    } else {
+      setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+    }
+    saveCurrentSelection();
+    showNotification(dir === 'rtl' ? 'سمت: دائیں سے بائیں (RTL)' : 'سمت: بائیں سے دائیں (LTR)');
   };
 
   // Insert Special Symbol at exact cursor position
   const handleInsertSymbol = (sym) => {
-    restoreSelection();
-    execCmd('insertHTML', `<span>${sym}</span>&nbsp;`);
+    insertHtmlAtCursor(`<span>${escapeHtmlText(sym)}</span>&nbsp;`);
     setShowSpecialChars(false);
   };
 
@@ -3519,7 +3954,7 @@ export default function AdminCMS({
       <p><br></p>
     `;
 
-    execCmd('insertHTML', boxHTML);
+    insertHtmlAtCursor(boxHTML);
     showNotification(hasSelection ? 'منتخب متن کامیابی سے کارڈ باکس میں شامل ہو گیا' : 'کارڈ کرسر کی جگہ پر شامل ہو گیا');
   };
 
@@ -3618,54 +4053,212 @@ export default function AdminCMS({
       `;
     }
 
-    execCmd('insertHTML', tableHTML);
+    insertHtmlAtCursor(tableHTML);
     showNotification('ٹیبل کرسر کی جگہ داخل ہو گیا');
   };
 
-  // Insert Link Prompt at exact cursor position
-  const handleInsertLink = () => {
+  // WordPress-style Insert / Edit Link Modal Opener
+  const openLinkModal = () => {
     saveCurrentSelection();
-    const url = prompt('براہ کرم ویب لنک (URL) درج کریں:', 'https://');
-    if (url) {
-      restoreSelection();
-      execCmd('createLink', url);
+    const activeEl = getActiveEditorElement();
+    activeLinkElementRef.current = null;
+
+    let selectedText = '';
+    let existingUrl = 'https://';
+    let openInNewTab = true;
+    let isEditing = false;
+
+    const sel = window.getSelection();
+    const range = (sel && sel.rangeCount > 0 && activeEl && (activeEl.contains(sel.getRangeAt(0).commonAncestorContainer) || sel.getRangeAt(0).commonAncestorContainer === activeEl))
+      ? sel.getRangeAt(0)
+      : savedSelectionRef.current;
+
+    if (range && activeEl) {
+      let node = range.commonAncestorContainer;
+      while (node && node !== activeEl) {
+        if (node.nodeType === 1 && node.tagName?.toUpperCase() === 'A') {
+          activeLinkElementRef.current = node;
+          existingUrl = node.getAttribute('href') || 'https://';
+          selectedText = node.textContent || '';
+          openInNewTab = node.getAttribute('target') === '_blank';
+          isEditing = true;
+          break;
+        }
+        node = node.parentNode;
+      }
+      if (!isEditing && !range.collapsed) {
+        selectedText = range.toString();
+      }
     }
+
+    setLinkForm({
+      url: existingUrl,
+      text: selectedText,
+      openInNewTab,
+      isEditing
+    });
+    setShowLinkModal(true);
   };
 
-  // Find & Replace Execution
+  const handleConfirmInsertLink = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    let rawUrl = (linkForm.url || '').trim();
+    if (!rawUrl || rawUrl === 'https://' || rawUrl === 'http://') {
+      alert('براہ کرم درست ویب لنک (URL) درج کریں');
+      return;
+    }
+    if (!/^(https?:\/\/|mailto:|tel:|\/|\?|#)/i.test(rawUrl)) {
+      rawUrl = 'https://' + rawUrl;
+    }
+
+    const activeEl = getActiveEditorElement();
+    const isPage = adminTab === 'new-page';
+
+    if (activeLinkElementRef.current && activeEl && activeEl.contains(activeLinkElementRef.current)) {
+      const a = activeLinkElementRef.current;
+      a.setAttribute('href', rawUrl);
+      if (linkForm.text && linkForm.text.trim()) {
+        a.textContent = linkForm.text.trim();
+      }
+      if (linkForm.openInNewTab) {
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+      } else {
+        a.removeAttribute('target');
+        a.removeAttribute('rel');
+      }
+      const cleanHtml = getCleanEditorHtml(activeEl);
+      if (isPage) {
+        setPageForm(prev => ({ ...prev, content: cleanHtml }));
+      } else {
+        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+      }
+      activeLinkElementRef.current = null;
+      setShowLinkModal(false);
+      showNotification('لنک کامیابی سے اپڈیٹ ہو گیا');
+      return;
+    }
+
+    const displayText = (linkForm.text || '').trim() || rawUrl;
+    const targetAttrs = linkForm.openInNewTab ? ' target="_blank" rel="noopener noreferrer"' : '';
+    const linkHtml = `<a href="${escapeHtmlAttr(rawUrl)}"${targetAttrs}>${escapeHtmlText(displayText)}</a>`;
+    insertHtmlAtCursor(linkHtml);
+    activeLinkElementRef.current = null;
+    setShowLinkModal(false);
+    showNotification('لنک کرسر کے مقام پر شامل کر دیا گیا');
+  };
+
+  const handleRemoveActiveLink = () => {
+    const activeEl = getActiveEditorElement();
+    const isPage = adminTab === 'new-page';
+    if (activeLinkElementRef.current && activeEl && activeEl.contains(activeLinkElementRef.current)) {
+      const a = activeLinkElementRef.current;
+      const textNode = document.createTextNode(a.textContent || '');
+      a.parentNode?.replaceChild(textNode, a);
+      const cleanHtml = getCleanEditorHtml(activeEl);
+      if (isPage) {
+        setPageForm(prev => ({ ...prev, content: cleanHtml }));
+      } else {
+        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+      }
+    } else {
+      execCmd('unlink');
+    }
+    activeLinkElementRef.current = null;
+    setShowLinkModal(false);
+    showNotification('لنک ختم کر دیا گیا');
+  };
+
+  // Safe Find & Replace Execution (Text nodes only in visual mode, never breaks HTML tags/URLs)
   const handleExecuteFindReplace = (e) => {
-    if (e) e.preventDefault();
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     if (!searchTerm.trim()) return;
 
-    if (visualEditorRef.current) {
-      const currentHtml = visualEditorRef.current.innerHTML;
-      const regex = new RegExp(searchTerm, 'g');
-      const count = (currentHtml.match(regex) || []).length;
-      
+    const escaped = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'g');
+    const isPage = adminTab === 'new-page';
+    const currentMode = isPage ? pageEditorMode : editorMode;
+
+    if (currentMode === 'code') {
+      const source = isPage ? (pageForm.content || '') : (articleForm.content || '');
+      const matches = source.match(regex);
+      if (!matches || matches.length === 0) {
+        alert('مطلوبہ لفظ مضمون میں نہیں ملا');
+        return;
+      }
+      const updated = source.replace(regex, replaceTerm);
+      if (isPage) {
+        setPageForm(prev => ({ ...prev, content: updated }));
+      } else {
+        setArticleForm(prev => ({ ...prev, content: updated }));
+      }
+      setShowFindReplaceModal(false);
+      showNotification(`${matches.length} جگہوں پر لفظ کامیابی سے تبدیل کر دیا گیا`);
+      return;
+    }
+
+    const activeEl = getActiveEditorElement();
+    if (activeEl) {
+      const walker = document.createTreeWalker(activeEl, NodeFilter.SHOW_TEXT, null);
+      const textNodes = [];
+      let n;
+      while ((n = walker.nextNode())) {
+        textNodes.push(n);
+      }
+
+      let count = 0;
+      textNodes.forEach((tn) => {
+        const val = tn.nodeValue || '';
+        const matches = val.match(regex);
+        if (matches && matches.length > 0) {
+          count += matches.length;
+          tn.nodeValue = val.replace(regex, replaceTerm);
+        }
+      });
+
       if (count === 0) {
         alert('مطلوبہ لفظ مضمون میں نہیں ملا');
         return;
       }
 
-      const updatedHtml = currentHtml.replace(regex, replaceTerm);
-      visualEditorRef.current.innerHTML = updatedHtml;
-      setArticleForm({ ...articleForm, content: updatedHtml });
+      const cleanHtml = getCleanEditorHtml(activeEl);
+      if (isPage) {
+        setPageForm(prev => ({ ...prev, content: cleanHtml }));
+      } else {
+        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+      }
       setShowFindReplaceModal(false);
       showNotification(`${count} جگہوں پر لفظ کامیابی سے تبدیل کر دیا گیا`);
     }
   };
 
   // =========================================================
-  // INSERT MEDIA AT EXACT CURSOR POSITION
+  // INSERT / REPLACE MEDIA AT EXACT CURSOR POSITION
   // =========================================================
   const handleInsertMediaFromModal = (imageUrl = null) => {
-    const finalUrl = imageUrl || mediaUrlInput;
+    const finalUrl = imageUrl || (mediaTab === 'url' ? mediaUrlInput.trim() : selectedMediaModalItem?.url) || mediaUrlInput.trim();
     if (!finalUrl) {
       alert('براہ کرم تصویر منتخب کریں یا لنک درج کریں');
       return;
     }
 
-    let styleClass = 'my-4 rounded-2xl border border-slate-200 shadow-md max-w-full h-auto cursor-pointer transition-all';
+    if (mediaModalTarget === 'replace_editor_image' && selectedImgElement) {
+      selectedImgElement.src = finalUrl;
+      if (!selectedImgElement.alt && selectedMediaModalItem?.name) {
+        selectedImgElement.alt = selectedMediaModalItem.name;
+      }
+      setSelectedImgProps(prev => ({
+        ...prev,
+        src: finalUrl,
+        alt: selectedImgElement.alt || prev.alt
+      }));
+      syncSelectedImageEditor(selectedImgElement);
+      closeMediaModal();
+      showNotification('تصویر کامیابی کے ساتھ تبدیل کر دی گئی!');
+      return;
+    }
+
+    const effectiveWidth = mediaAlignment === 'full' ? '100%' : mediaWidth;
     let floatStyle = 'none';
     let marginStyle = '1.5rem auto';
     let displayStyle = 'block';
@@ -3673,49 +4266,48 @@ export default function AdminCMS({
     if (mediaAlignment === 'right') {
       floatStyle = 'right';
       marginStyle = '0 0 1rem 1.5rem';
-      displayStyle = 'inline-block';
+      displayStyle = mediaCaption.trim() ? 'block' : 'inline-block';
     } else if (mediaAlignment === 'left') {
       floatStyle = 'left';
       marginStyle = '0 1.5rem 1rem 0';
-      displayStyle = 'inline-block';
+      displayStyle = mediaCaption.trim() ? 'block' : 'inline-block';
     }
 
-    // Restore exact cursor location before insertion
-    restoreSelection();
+    const cleanCaption = mediaCaption.trim();
+    const safeUrl = escapeHtmlAttr(finalUrl);
+    const safeAlt = escapeHtmlAttr(cleanCaption || selectedMediaModalItem?.name || 'مضمون کی تصویر');
+    const safeCaptionAttr = escapeHtmlAttr(cleanCaption);
 
-    const mediaHTML = `
-      <img 
-        src="${finalUrl}" 
-        alt="${mediaCaption || 'مضمون کی تصویر'}" 
-        class="${styleClass}" 
-        style="width: ${mediaWidth}; float: ${floatStyle}; margin: ${marginStyle}; display: ${displayStyle}; border-radius: 16px; object-fit: cover;" 
-      />
-      <p><br></p>
-    `;
-
-    document.execCommand('insertHTML', false, mediaHTML);
-
-    if (visualEditorRef.current) {
-      setArticleForm(prev => ({ ...prev, content: visualEditorRef.current.innerHTML }));
+    let mediaHTML = '';
+    if (cleanCaption) {
+      mediaHTML = `<figure class="my-4" style="width: ${effectiveWidth}; float: ${floatStyle}; margin: ${marginStyle}; display: block;"><img src="${safeUrl}" alt="${safeAlt}" data-caption="${safeCaptionAttr}" style="width: 100%; border-radius: 16px; display: block; margin: 0 auto;" /><figcaption>${escapeHtmlText(cleanCaption)}</figcaption></figure><p><br></p>`;
+    } else {
+      mediaHTML = `<img src="${safeUrl}" alt="${safeAlt}" style="width: ${effectiveWidth}; float: ${floatStyle}; margin: ${marginStyle}; display: ${displayStyle}; border-radius: 16px;" /><p><br></p>`;
     }
 
-    saveCurrentSelection();
-    setShowMediaModal(false);
-    setMediaUrlInput('');
-    setMediaCaption('');
+    const targetEditor = mediaModalTarget === 'page_editor' ? 'page' : 'article';
+    insertHtmlAtCursor(mediaHTML, targetEditor);
+    closeMediaModal();
     showNotification('تصویر کرسر کے عین مقام پر شامل کر دی گئی!');
   };
 
-  // Media Modal: File Upload Handler (Auto-compress, Upload to Server & Sync)
-  const handleModalFileUpload = async (e) => {
-    const file = e.target.files && e.target.files[0];
+  // Media Modal: File Upload Processor (WordPress Flow: Upload -> Select in Media Library)
+  const processModalImageFile = async (file) => {
     if (!file) return;
+    if (!file.type || !file.type.startsWith('image/')) {
+      showNotification('براہ کرم صرف تصویری فائل (JPG, PNG, WebP, GIF) منتخب کریں');
+      return;
+    }
     showNotification('تصویر کمپریس اور اپلوڈ کی جا رہی ہے...');
     try {
       const comp = await compressImage(file, { maxDimension: 1400, quality: 0.85 });
       const attachedDescription = mediaModalTarget === 'featured_image'
         ? `مضمون: ${articleForm.title || 'ڈرافٹ مضمون'}`
-        : (mediaModalTarget === 'page_featured_image' ? `صفحہ: ${pageForm.title || 'صفحہ'}` : 'مضمون مواد');
+        : mediaModalTarget === 'page_featured_image'
+          ? `صفحہ: ${pageForm.title || 'صفحہ'}`
+          : mediaModalTarget === 'page_editor'
+            ? `صفحہ مواد: ${pageForm.title || 'صفحہ'}`
+            : `مضمون مواد: ${articleForm.title || 'مضمون'}`;
 
       const uploadedUrl = (await uploadImageApi(comp.dataUrl || comp.file, {
         name: file.name,
@@ -3750,30 +4342,20 @@ export default function AdminCMS({
         window.dispatchEvent(new CustomEvent('tabeeb:media-updated', { detail: newMedia }));
       }
 
-      if (mediaModalTarget === 'featured_image') {
-        setArticleForm(prev => ({
-          ...prev,
-          featuredImage: uploadedUrl,
-          imageType: 'upload'
-        }));
-        setShowMediaModal(false);
-        showNotification('تصویر کامیابی سے اپلوڈ ہو کر فیچرڈ تصویر مقرر ہو گئی اور میڈیا لائبریری میں شامل ہو گئی!');
-      } else if (mediaModalTarget === 'page_featured_image') {
-        setPageForm(prev => ({
-          ...prev,
-          featuredImage: uploadedUrl
-        }));
-        setShowMediaModal(false);
-        showNotification('تصویر کامیابی سے اپلوڈ ہو کر صفحہ کی تصویر مقرر ہو گئی!');
-      } else {
-        handleInsertMediaFromModal(uploadedUrl);
-      }
+      setMediaTab('library');
+      showNotification('تصویر کامیابی سے اپلوڈ ہو کر میڈیا لائبریری میں منتخب ہو گئی! اب نیچے بٹن سے شامل کریں۔');
     } catch (err) {
       console.error('Modal file upload error:', err);
       showNotification('تصویر اپلوڈ کرنے میں مسئلہ آیا: ' + (err?.message || 'دوبارہ کوشش کریں'));
     } finally {
       if (mediaFileInputRef.current) mediaFileInputRef.current.value = '';
     }
+  };
+
+  const handleModalFileUpload = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    await processModalImageFile(file);
   };
 
   // Form Modal: Insert Interactive Form Card at exact cursor position
@@ -3837,11 +4419,7 @@ export default function AdminCMS({
       `;
     }
 
-    document.execCommand('insertHTML', false, formHTML);
-    if (visualEditorRef.current) {
-      setArticleForm(prev => ({ ...prev, content: visualEditorRef.current.innerHTML }));
-    }
-    saveCurrentSelection();
+    insertHtmlAtCursor(formHTML);
     setShowFormModal(false);
     showNotification('رابطہ فارم کرسر کی جگہ شامل ہو گیا');
   };
@@ -4463,7 +5041,12 @@ export default function AdminCMS({
                     type="button"
                     onClick={() => {
                       if (editorMode === 'visual' && visualEditorRef.current) {
-                        setArticleForm({...articleForm, content: visualEditorRef.current.innerHTML});
+                        if (selectedImgElement) {
+                          selectedImgElement.classList.remove('editor-selected-image');
+                          setSelectedImgElement(null);
+                        }
+                        const cleanHtml = getCleanEditorHtml(visualEditorRef.current);
+                        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
                       }
                       setEditorMode(editorMode === 'preview' ? 'visual' : 'preview');
                     }}
@@ -4479,7 +5062,7 @@ export default function AdminCMS({
                     type="button"
                     onClick={() => {
                       setArticleForm(prev => ({ ...prev, status: 'draft' }));
-                      setTimeout(() => handleSaveArticle(), 10);
+                      handleSaveArticle(null, 'draft');
                     }}
                     className="px-4 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-xl text-xs font-bold transition-colors font-simple border border-amber-200 flex items-center gap-1.5 shadow-xs"
                     title="مضمون بطور ڈرافٹ محفوظ کریں (غیر شائع شدہ)"
@@ -4691,11 +5274,11 @@ export default function AdminCMS({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onMouseDown={() => saveCurrentSelection()}
-                          onClick={() => {
+                          onMouseDown={(e) => {
+                            e.preventDefault();
                             saveCurrentSelection();
-                            setShowMediaModal(true);
                           }}
+                          onClick={() => openMediaModal('editor')}
                           className="flex items-center gap-1 px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold transition-all shadow-xs font-simple"
                         >
                           <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
@@ -4733,7 +5316,7 @@ export default function AdminCMS({
                             type="button"
                             onClick={() => {
                               if (editorMode === 'code' && visualEditorRef.current) {
-                                visualEditorRef.current.innerHTML = articleForm.content;
+                                visualEditorRef.current.innerHTML = articleForm.content || '';
                               }
                               setEditorMode('visual');
                             }}
@@ -4746,7 +5329,12 @@ export default function AdminCMS({
                             type="button"
                             onClick={() => {
                               if (editorMode === 'visual' && visualEditorRef.current) {
-                                setArticleForm({...articleForm, content: visualEditorRef.current.innerHTML});
+                                if (selectedImgElement) {
+                          selectedImgElement.classList.remove('editor-selected-image');
+                          setSelectedImgElement(null);
+                        }
+                        const cleanHtml = getCleanEditorHtml(visualEditorRef.current);
+                        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
                               }
                               setEditorMode('code');
                             }}
@@ -4759,7 +5347,12 @@ export default function AdminCMS({
                             type="button"
                             onClick={() => {
                               if (editorMode === 'visual' && visualEditorRef.current) {
-                                setArticleForm({...articleForm, content: visualEditorRef.current.innerHTML});
+                                if (selectedImgElement) {
+                          selectedImgElement.classList.remove('editor-selected-image');
+                          setSelectedImgElement(null);
+                        }
+                        const cleanHtml = getCleanEditorHtml(visualEditorRef.current);
+                        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
                               }
                               setEditorMode('preview');
                             }}
@@ -4775,7 +5368,7 @@ export default function AdminCMS({
                     {/* INTERACTIVE SELECTED IMAGE FLOATING CONTROL TOOLBAR */}
                     {/* Appears smoothly when an image inside the editor is clicked */}
                     {/* ========================================================= */}
-                    {selectedImgElement && (
+                    {selectedImgElement && editorMode === 'visual' && (
                       <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-slate-50 border-b-2 border-blue-500 p-3 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs z-30 animate-in slide-in-from-top-2 duration-200 font-simple">
                         
                         {/* Image Identifier */}
@@ -4880,8 +5473,42 @@ export default function AdminCMS({
                             ))}
                           </div>
 
-                          {/* Image Actions: Replace, Delete, Close */}
+                          {/* Alt Text & Caption Inputs */}
+                          <div className="flex flex-wrap items-center gap-2 bg-white px-2.5 py-1 rounded-xl border border-slate-200 shadow-xs">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[11px] font-bold text-slate-600">Alt:</span>
+                              <input
+                                type="text"
+                                value={selectedImgProps.alt}
+                                onChange={(e) => applyImageAlt(e.target.value)}
+                                placeholder="متبادل متن..."
+                                className="w-28 bg-slate-50 border border-slate-200 rounded-md px-2 py-0.5 text-[11px] text-slate-800 focus:outline-none focus:border-blue-500"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <span className="text-[11px] font-bold text-slate-600">کیپشن:</span>
+                              <input
+                                type="text"
+                                value={selectedImgProps.caption}
+                                onChange={(e) => applyImageCaption(e.target.value)}
+                                placeholder="تصویر کے نیچے تحریر..."
+                                className="w-36 bg-slate-50 border border-slate-200 rounded-md px-2 py-0.5 text-[11px] text-slate-800 focus:outline-none focus:border-blue-500"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Image Actions: Replace from Library, Replace from PC, Delete, Close */}
                           <div className="flex items-center gap-1.5 mr-auto">
+                            <button
+                              type="button"
+                              onClick={() => openMediaModal('replace_editor_image', 'library')}
+                              className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg text-xs font-bold transition-colors flex items-center gap-1"
+                              title="میڈیا لائبریری سے تصویر بدلیں"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              <span>میڈیا لائبریری</span>
+                            </button>
+
                             <button
                               type="button"
                               onClick={() => replaceImageFileInputRef.current?.click()}
@@ -4905,7 +5532,13 @@ export default function AdminCMS({
                             <button
                               type="button"
                               onClick={() => {
-                                if (selectedImgElement) selectedImgElement.style.outline = 'none';
+                                if (selectedImgElement) {
+                                  selectedImgElement.classList.remove('editor-selected-image');
+                                  if (selectedImgElement.style) {
+                                    selectedImgElement.style.removeProperty('outline');
+                                    selectedImgElement.style.removeProperty('outline-offset');
+                                  }
+                                }
                                 setSelectedImgElement(null);
                               }}
                               className="p-1 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
@@ -4921,12 +5554,14 @@ export default function AdminCMS({
                     {/* ========================================================= */}
                     {/* UNIFIED COMPACT FORMATTING TOOLBAR (Single Modern Row) */}
                     {/* ========================================================= */}
+                    {editorMode === 'visual' && (
                     <div className="bg-slate-100/95 px-2 py-1.5 border-b border-slate-200 flex flex-wrap items-center gap-1 text-xs text-slate-700 select-none">
                       
                       {/* 1. Format / Heading Dropdown */}
                       <div className="flex items-center gap-0.5 bg-white px-1.5 py-0.5 rounded-lg border border-slate-300 font-simple shadow-xs">
                         <select
                           value={activeFormats.heading}
+                          onMouseDown={() => saveCurrentSelection()}
                           onChange={(e) => {
                             const tag = e.target.value;
                             if (tag === 'blockquote') {
@@ -4999,6 +5634,7 @@ export default function AdminCMS({
                       {/* 4. Text Styles: Bold, Italic, Underline, Strikethrough */}
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('bold')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.bold 
@@ -5012,6 +5648,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('italic')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.italic 
@@ -5025,6 +5662,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('underline')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.underline 
@@ -5038,6 +5676,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('strikeThrough')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.strike 
@@ -5052,26 +5691,132 @@ export default function AdminCMS({
                       <div className="h-4 w-px bg-slate-300 mx-0.5" />
 
                       {/* 5. Colors: Text Color & Highlight */}
-                      <div className="flex items-center gap-1 bg-white border border-slate-300 px-1.5 py-0.5 rounded-md shadow-xs" title="ٹیکسٹ کا رنگ (Text Color)">
-                        <span className="font-extrabold font-serif text-xs text-amber-600">A</span>
-                        <input
-                          type="color"
-                          defaultValue="#0f172a"
-                          onMouseDown={() => saveCurrentSelection()}
-                          onChange={(e) => applyTextColor(e.target.value)}
-                          className="w-3.5 h-3.5 bg-transparent border-0 cursor-pointer rounded"
-                        />
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            saveCurrentSelection();
+                          }}
+                          onClick={() => {
+                            setShowColorPalette(prev => !prev);
+                            setShowBgPalette(false);
+                          }}
+                          className="flex items-center gap-1 bg-white hover:bg-slate-50 border border-slate-300 px-1.5 py-0.5 rounded-md shadow-xs text-slate-700"
+                          title="ٹیکسٹ کا رنگ (Text Color)"
+                        >
+                          <span className="font-extrabold font-serif text-xs text-amber-600">A</span>
+                          <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+                        </button>
+
+                        {showColorPalette && (
+                          <div
+                            onMouseDown={(e) => e.preventDefault()}
+                            className="absolute top-full right-0 mt-1.5 bg-white border border-slate-200 rounded-2xl p-3 shadow-xl z-50 w-60 space-y-2.5 text-right font-simple"
+                          >
+                            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 border-b border-slate-100 pb-1.5">
+                              <span>ٹیکسٹ رنگ منتخب کریں</span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applyTextColor('#0f172a');
+                                    setShowColorPalette(false);
+                                  }}
+                                  className="text-[10px] text-slate-500 hover:text-blue-600 underline"
+                                >
+                                  ری سیٹ
+                                </button>
+                                <input
+                                  type="color"
+                                  defaultValue="#0f172a"
+                                  onChange={(e) => applyTextColor(e.target.value)}
+                                  className="w-5 h-5 bg-transparent border-0 cursor-pointer rounded"
+                                  title="کسٹم رنگ چنیں"
+                                />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-6 gap-1.5">
+                              {RICH_COLORS.map(c => (
+                                <button
+                                  key={c.hex}
+                                  type="button"
+                                  onClick={() => {
+                                    applyTextColor(c.hex);
+                                    setShowColorPalette(false);
+                                  }}
+                                  className="w-7 h-7 rounded-lg border border-slate-200 hover:scale-110 hover:border-slate-400 transition-all shadow-xs"
+                                  style={{ backgroundColor: c.hex }}
+                                  title={c.name}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-1 bg-white border border-slate-300 px-1.5 py-0.5 rounded-md shadow-xs" title="ہائی لائٹر رنگ (Highlight Color)">
-                        <Highlighter className="w-3 h-3 text-amber-500" />
-                        <input
-                          type="color"
-                          defaultValue="#fef08a"
-                          onMouseDown={() => saveCurrentSelection()}
-                          onChange={(e) => applyBgColor(e.target.value)}
-                          className="w-3.5 h-3.5 bg-transparent border-0 cursor-pointer rounded"
-                        />
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            saveCurrentSelection();
+                          }}
+                          onClick={() => {
+                            setShowBgPalette(prev => !prev);
+                            setShowColorPalette(false);
+                          }}
+                          className="flex items-center gap-1 bg-white hover:bg-slate-50 border border-slate-300 px-1.5 py-0.5 rounded-md shadow-xs text-slate-700"
+                          title="ہائی لائٹر رنگ (Highlight Color)"
+                        >
+                          <Highlighter className="w-3 h-3 text-amber-500" />
+                          <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+                        </button>
+
+                        {showBgPalette && (
+                          <div
+                            onMouseDown={(e) => e.preventDefault()}
+                            className="absolute top-full right-0 mt-1.5 bg-white border border-slate-200 rounded-2xl p-3 shadow-xl z-50 w-60 space-y-2.5 text-right font-simple"
+                          >
+                            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 border-b border-slate-100 pb-1.5">
+                              <span>ہائی لائٹر رنگ منتخب کریں</span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    applyBgColor('transparent');
+                                    setShowBgPalette(false);
+                                  }}
+                                  className="text-[10px] text-slate-500 hover:text-blue-600 underline"
+                                >
+                                  ختم کریں
+                                </button>
+                                <input
+                                  type="color"
+                                  defaultValue="#fef08a"
+                                  onChange={(e) => applyBgColor(e.target.value)}
+                                  className="w-5 h-5 bg-transparent border-0 cursor-pointer rounded"
+                                  title="کسٹم ہائی لائٹر"
+                                />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-6 gap-1.5">
+                              {RICH_COLORS.map(c => (
+                                <button
+                                  key={c.hex}
+                                  type="button"
+                                  onClick={() => {
+                                    applyBgColor(c.hex);
+                                    setShowBgPalette(false);
+                                  }}
+                                  className="w-7 h-7 rounded-lg border border-slate-200 hover:scale-110 hover:border-slate-400 transition-all shadow-xs"
+                                  style={{ backgroundColor: c.hex }}
+                                  title={c.name}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <div className="h-4 w-px bg-slate-300 mx-0.5" />
@@ -5079,6 +5824,7 @@ export default function AdminCMS({
                       {/* 6. Alignment */}
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('justifyRight')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.align === 'right' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'hover:bg-slate-200 text-slate-700'
@@ -5090,6 +5836,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('justifyCenter')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.align === 'center' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'hover:bg-slate-200 text-slate-700'
@@ -5101,6 +5848,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('justifyLeft')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.align === 'left' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'hover:bg-slate-200 text-slate-700'
@@ -5112,6 +5860,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('justifyFull')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.align === 'justify' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'hover:bg-slate-200 text-slate-700'
@@ -5124,6 +5873,7 @@ export default function AdminCMS({
                       {/* Text Direction RTL / LTR */}
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => setDirection('rtl')}
                         className="p-1 hover:bg-slate-200 rounded-md text-emerald-600 font-bold"
                         title="دائیں سے بائیں تحریر (RTL Direction)"
@@ -5132,6 +5882,7 @@ export default function AdminCMS({
                       </button>
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => setDirection('ltr')}
                         className="p-1 hover:bg-slate-200 rounded-md text-blue-600 font-bold"
                         title="بائیں سے دائیں تحریر (LTR Direction)"
@@ -5144,6 +5895,7 @@ export default function AdminCMS({
                       {/* 7. Lists & Indentation */}
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('insertUnorderedList')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.ul ? 'bg-blue-600 text-white font-bold shadow-xs' : 'hover:bg-slate-200 text-slate-700'
@@ -5155,6 +5907,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('insertOrderedList')}
                         className={`p-1 rounded-md transition-all ${
                           activeFormats.ol ? 'bg-blue-600 text-white font-bold shadow-xs' : 'hover:bg-slate-200 text-slate-700'
@@ -5166,15 +5919,19 @@ export default function AdminCMS({
 
                       <button
                         type="button"
-                        onClick={() => execCmd('formatBlock', '<blockquote>')}
-                        className="p-1 hover:bg-slate-200 rounded-md text-slate-700"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={toggleBlockquote}
+                        className={`p-1 rounded-md transition-all ${
+                          activeFormats.heading === 'blockquote' ? 'bg-amber-600 text-white shadow-xs' : 'hover:bg-slate-200 text-slate-700'
+                        }`}
                         title="اقتباس بلاک (Blockquote)"
                       >
-                        <Quote className="w-3.5 h-3.5 text-amber-600" />
+                        <Quote className={`w-3.5 h-3.5 ${activeFormats.heading === 'blockquote' ? 'text-white' : 'text-amber-600'}`} />
                       </button>
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('indent')}
                         className="p-1 hover:bg-slate-200 rounded-md text-slate-700"
                         title="انڈینٹ آگے بڑھائیں (Increase Indent)"
@@ -5184,6 +5941,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('outdent')}
                         className="p-1 hover:bg-slate-200 rounded-md text-slate-700"
                         title="انڈینٹ پیچھے ہٹائیں (Decrease Indent)"
@@ -5193,6 +5951,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('insertHorizontalRule')}
                         className="p-1 hover:bg-slate-200 rounded-md text-slate-700"
                         title="افقی لکیر (Horizontal Divider)"
@@ -5205,11 +5964,11 @@ export default function AdminCMS({
                       {/* 8. Media, Links, Tables, Symbols */}
                       <button
                         type="button"
-                        onMouseDown={() => saveCurrentSelection()}
-                        onClick={() => {
+                        onMouseDown={(e) => {
+                          e.preventDefault();
                           saveCurrentSelection();
-                          setShowMediaModal(true);
                         }}
+                        onClick={() => openMediaModal('editor')}
                         className="p-1 hover:bg-slate-200 rounded-md text-emerald-600"
                         title="تصویر شامل کریں (Insert Image)"
                       >
@@ -5218,7 +5977,8 @@ export default function AdminCMS({
 
                       <button
                         type="button"
-                        onClick={handleInsertLink}
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={openLinkModal}
                         className="p-1 hover:bg-slate-200 rounded-md text-blue-600"
                         title="ویب لنک لگائیں (Insert Link)"
                       >
@@ -5227,6 +5987,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('unlink')}
                         className="p-1 hover:bg-slate-200 rounded-md text-slate-500"
                         title="لنک ختم کریں (Remove Link)"
@@ -5235,13 +5996,18 @@ export default function AdminCMS({
                       </button>
 
                       {/* Special Character / Symbols (Ω) */}
-                      <div className="relative">
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
-                          onMouseDown={() => saveCurrentSelection()}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            saveCurrentSelection();
+                          }}
                           onClick={() => {
                             saveCurrentSelection();
                             setShowSpecialChars(!showSpecialChars);
+                            setShowTableMenu(false);
+                            setShowBoxMenu(false);
                           }}
                           className="p-1 hover:bg-slate-200 rounded-md text-slate-700 font-bold"
                           title="خاص علامات و اسلامی القابات (Special Characters: Ω)"
@@ -5275,13 +6041,18 @@ export default function AdminCMS({
                       </div>
 
                       {/* Table Menu (⊞ ▾) */}
-                      <div className="relative">
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
-                          onMouseDown={() => saveCurrentSelection()}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            saveCurrentSelection();
+                          }}
                           onClick={() => {
                             saveCurrentSelection();
                             setShowTableMenu(!showTableMenu);
+                            setShowSpecialChars(false);
+                            setShowBoxMenu(false);
                           }}
                           className="p-1 hover:bg-slate-200 rounded-md text-blue-600 flex items-center gap-0.5"
                           title="ٹیبل داخل کریں (Insert Table)"
@@ -5321,7 +6092,7 @@ export default function AdminCMS({
                       </div>
 
                       {/* 1-Click Callout Box Dropdown */}
-                      <div className="relative">
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           onMouseDown={(e) => {
@@ -5331,6 +6102,8 @@ export default function AdminCMS({
                           onClick={() => {
                             saveCurrentSelection();
                             setShowBoxMenu(!showBoxMenu);
+                            setShowTableMenu(false);
+                            setShowSpecialChars(false);
                           }}
                           className="px-2 py-1 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-md flex items-center gap-1 text-[11px] font-bold shadow-xs font-simple"
                           title="خوبصورت باکس / نسخہ کارڈ لگائیں"
@@ -5397,6 +6170,7 @@ export default function AdminCMS({
                       {/* 9. Utilities: Clear Formatting, Undo, Redo, Find/Replace, Shortcuts, Fullscreen */}
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={handleCleanFormatting}
                         className="p-1 hover:bg-amber-100 rounded-md text-amber-600 transition-colors"
                         title="مائیکروسافٹ ورڈ کی فارمیٹنگ اور سائز درست کریں (Clean Word/Office Formatting)"
@@ -5406,6 +6180,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('undo')}
                         className="p-1 hover:bg-slate-200 rounded-md text-slate-700"
                         title="واپس (Undo: Ctrl+Z)"
@@ -5415,6 +6190,7 @@ export default function AdminCMS({
 
                       <button
                         type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onClick={() => execCmd('redo')}
                         className="p-1 hover:bg-slate-200 rounded-md text-slate-700"
                         title="دوبارہ (Redo: Ctrl+Y)"
@@ -5450,6 +6226,7 @@ export default function AdminCMS({
                       </button>
 
                     </div>
+                    )}
 
                     </div>
                     {/* End of STICKY TOP TOOLBAR HEADER */}
@@ -5462,9 +6239,21 @@ export default function AdminCMS({
                           contentEditable
                           onPaste={handleEditorPaste}
                           onClick={handleEditorClick}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                              e.preventDefault();
+                              openLinkModal();
+                              return;
+                            }
+                            if ((e.key === 'Delete' || e.key === 'Backspace') && selectedImgElement && visualEditorRef.current?.contains(selectedImgElement)) {
+                              e.preventDefault();
+                              handleDeleteSelectedImage();
+                            }
+                          }}
                           onInput={() => {
                             if (visualEditorRef.current) {
-                              setArticleForm({ ...articleForm, content: visualEditorRef.current.innerHTML });
+                              const cleanHtml = getCleanEditorHtml(visualEditorRef.current);
+                              setArticleForm(prev => ({ ...prev, content: cleanHtml }));
                             }
                             saveCurrentSelection();
                             updateActiveFormats();
@@ -5522,7 +6311,7 @@ export default function AdminCMS({
                         <textarea
                           rows={24}
                           value={articleForm.content}
-                          onChange={(e) => setArticleForm({...articleForm, content: e.target.value})}
+                          onChange={(e) => setArticleForm(prev => ({ ...prev, content: e.target.value }))}
                           placeholder="HTML Source Code..."
                           className="w-full bg-slate-950 text-emerald-400 p-6 font-mono text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none leading-relaxed min-h-[600px]"
                           style={{ direction: 'ltr', textAlign: 'left' }}
@@ -5547,7 +6336,7 @@ export default function AdminCMS({
                         )}
 
                         <div 
-                          className="prose max-w-none text-slate-800 text-sm leading-loose"
+                          className="prose max-w-none text-slate-800 text-sm leading-loose article-rendered-content"
                           dangerouslySetInnerHTML={{ __html: articleForm.content || '<p class="text-slate-400">کوئی مواد درج نہیں کیا گیا...</p>' }}
                         />
                       </div>
@@ -5876,9 +6665,7 @@ export default function AdminCMS({
                       <div 
                         onClick={() => {
                           if (!articleForm.featuredImage) {
-                            setMediaModalTarget('featured_image');
-                            setMediaTab('library');
-                            setShowMediaModal(true);
+                            openMediaModal('featured_image', 'library');
                           }
                         }}
                         className={`h-36 rounded-xl bg-slate-50 border border-slate-200 overflow-hidden relative flex items-center justify-center group shadow-xs ${!articleForm.featuredImage ? 'cursor-pointer hover:border-purple-400 hover:bg-purple-50/30 transition-all' : ''}`}
@@ -5893,11 +6680,7 @@ export default function AdminCMS({
                             <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-all flex items-center justify-center gap-1.5 p-2">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setMediaModalTarget('featured_image');
-                                  setMediaTab('library');
-                                  setShowMediaModal(true);
-                                }}
+                                onClick={() => openMediaModal('featured_image', 'library')}
                                 className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold rounded-lg shadow-md font-simple transition-colors"
                               >
                                 میڈیا لائبریری
@@ -5930,12 +6713,7 @@ export default function AdminCMS({
                       {/* Primary WordPress Button: Select from Media Library */}
                       <button
                         type="button"
-                        onClick={() => {
-                          setMediaModalTarget('featured_image');
-                          setMediaTab('library');
-                          setSelectedMediaModalItem(null);
-                          setShowMediaModal(true);
-                        }}
+                        onClick={() => openMediaModal('featured_image', 'library')}
                         className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all font-simple cursor-pointer"
                       >
                         <ImageIcon className="w-4 h-4" />
@@ -8506,7 +9284,7 @@ export default function AdminCMS({
                           <textarea
                             rows="18"
                             value={pageForm.content}
-                            onChange={(e) => setPageForm({ ...pageForm, content: e.target.value })}
+                            onChange={(e) => setPageForm(prev => ({ ...prev, content: e.target.value }))}
                             className="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 text-emerald-400 font-mono text-xs leading-relaxed focus:outline-none focus:border-emerald-500 text-left dir-ltr"
                           />
                         </div>
@@ -8574,9 +9352,13 @@ export default function AdminCMS({
 
                         {/* Headings */}
                         <select
+                          onMouseDown={() => saveCurrentSelection()}
                           onChange={(e) => {
                             const val = e.target.value;
-                            if (val) execUniversalCmd('formatBlock', val);
+                            if (val) {
+                              execUniversalCmd('formatBlock', val === 'blockquote' ? '<blockquote>' : `<${val}>`);
+                              e.target.value = '';
+                            }
                           }}
                           defaultValue=""
                           className="bg-white border border-slate-300 text-slate-800 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none cursor-pointer shadow-xs"
@@ -8592,7 +9374,7 @@ export default function AdminCMS({
                         <div className="h-4 w-[1px] bg-slate-300 mx-1"></div>
 
                         {/* Text Color Dropdown Palette with Selection Preservation */}
-                        <div className="relative">
+                        <div className="relative" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
                             onMouseDown={(e) => {
@@ -8646,7 +9428,7 @@ export default function AdminCMS({
                         </div>
 
                         {/* Background Highlighter Dropdown */}
-                        <div className="relative">
+                        <div className="relative" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
                             onMouseDown={(e) => {
@@ -8752,17 +9534,32 @@ export default function AdminCMS({
 
                         <div className="h-4 w-[1px] bg-slate-300 mx-1"></div>
 
-                        {/* Link & Computer Image Upload */}
+                        {/* Link & Media Library & Computer Image Upload */}
                         <button
                           type="button"
-                          onClick={() => {
-                            const url = prompt('لنک درج کریں (URL):', 'https://');
-                            if (url) execUniversalCmd('createLink', url);
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            saveCurrentSelection();
                           }}
+                          onClick={openLinkModal}
                           className="p-1.5 hover:bg-slate-200 rounded-lg text-slate-700"
                           title="لنک شامل کریں"
                         >
                           <LinkIcon className="w-4 h-4" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            saveCurrentSelection();
+                          }}
+                          onClick={() => openMediaModal('page_editor', 'library')}
+                          className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold flex items-center gap-1 shadow-xs font-simple"
+                          title="میڈیا لائبریری سے تصویر شامل کریں"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <span>Add Media (میڈیا)</span>
                         </button>
 
                         {/* Upload Image directly into text from Computer */}
@@ -8782,7 +9579,7 @@ export default function AdminCMS({
                         </button>
 
                         {/* 1-Click Callout Box Dropdown for Page */}
-                        <div className="relative">
+                        <div className="relative" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
                             onMouseDown={(e) => {
@@ -8792,6 +9589,8 @@ export default function AdminCMS({
                             onClick={() => {
                               saveCurrentSelection();
                               setShowPageBoxMenu(!showPageBoxMenu);
+                              setShowPageColorPalette(false);
+                              setShowPageBgPalette(false);
                             }}
                             className="px-2 py-1 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-md flex items-center gap-1 text-[11px] font-bold shadow-xs font-simple"
                             title="خوبصورت باکس / نسخہ کارڈ لگائیں"
@@ -8865,8 +9664,13 @@ export default function AdminCMS({
                           <button
                             type="button"
                             onClick={() => {
+                              if (selectedImgElement) {
+                                selectedImgElement.classList.remove('editor-selected-image');
+                                setSelectedImgElement(null);
+                              }
                               if (pageVisualEditorRef.current) {
-                                setPageForm({ ...pageForm, content: pageVisualEditorRef.current.innerHTML });
+                                const cleanHtml = getCleanEditorHtml(pageVisualEditorRef.current);
+                                setPageForm(prev => ({ ...prev, content: cleanHtml }));
                               }
                               setPageEditorMode('code');
                             }}
@@ -8877,6 +9681,33 @@ export default function AdminCMS({
                         </div>
                       </div>
                     )}
+
+                    {/* Selected Image Quick Toolbar inside Page Editor */}
+                    {pageEditorMode === 'visual' && selectedImgElement && pageVisualEditorRef.current?.contains(selectedImgElement) && (
+                      <div className="bg-blue-50 border-b border-blue-200 px-3 py-2 flex flex-wrap items-center gap-2 text-xs font-simple">
+                        <span className="font-bold text-blue-900">منتخب تصویر:</span>
+                        <div className="flex items-center gap-1 bg-white px-2 py-0.5 rounded-lg border border-slate-200">
+                          {[25, 50, 75, 100].map(pct => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => applyImageWidth(pct)}
+                              className={`px-1.5 py-0.5 rounded font-sans font-bold ${selectedImgProps.widthPercent === pct ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1 bg-white px-2 py-0.5 rounded-lg border border-slate-200">
+                          <button type="button" onClick={() => applyImageAlign('right')} className={`px-1.5 py-0.5 rounded font-bold ${selectedImgProps.align === 'right' ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>دائیں</button>
+                          <button type="button" onClick={() => applyImageAlign('center')} className={`px-1.5 py-0.5 rounded font-bold ${selectedImgProps.align === 'center' ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>درمیان</button>
+                          <button type="button" onClick={() => applyImageAlign('left')} className={`px-1.5 py-0.5 rounded font-bold ${selectedImgProps.align === 'left' ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>بائیں</button>
+                        </div>
+                        <button type="button" onClick={() => openMediaModal('replace_editor_image', 'library')} className="px-2 py-1 bg-purple-100 hover:bg-purple-200 text-purple-800 rounded-lg font-bold">میڈیا سے بدلیں</button>
+                        <button type="button" onClick={() => replaceImageFileInputRef.current?.click()} className="px-2 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 rounded-lg font-bold">کمپیوٹر سے بدلیں</button>
+                        <button type="button" onClick={handleDeleteSelectedImage} className="px-2 py-1 bg-rose-100 hover:bg-rose-200 text-rose-800 rounded-lg font-bold">حذف کریں</button>
+                      </div>
+                    )}
                     
                     {/* Editor Editable Body - International Standard Clean White Paper */}
                     {pageEditorMode === 'visual' && (
@@ -8885,13 +9716,29 @@ export default function AdminCMS({
                           ref={pageVisualEditorRef}
                           contentEditable
                           onPaste={handleEditorPaste}
+                          onClick={handleEditorClick}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                              e.preventDefault();
+                              openLinkModal();
+                              return;
+                            }
+                            if ((e.key === 'Delete' || e.key === 'Backspace') && selectedImgElement && pageVisualEditorRef.current?.contains(selectedImgElement)) {
+                              e.preventDefault();
+                              handleDeleteSelectedImage();
+                            }
+                          }}
                           onInput={() => {
                             if (pageVisualEditorRef.current) {
-                              setPageForm(prev => ({ ...prev, content: pageVisualEditorRef.current.innerHTML }));
+                              const html = getCleanEditorHtml(pageVisualEditorRef.current);
+                              setPageForm(prev => ({ ...prev, content: html }));
                             }
                             saveCurrentSelection();
                           }}
-                          onMouseUp={saveCurrentSelection}
+                          onMouseUp={(e) => {
+                            handleEditorClick(e);
+                            saveCurrentSelection();
+                          }}
                           onKeyUp={saveCurrentSelection}
                           onSelect={saveCurrentSelection}
                           className={`w-full max-w-4xl bg-white text-slate-900 shadow-xl rounded-2xl p-8 sm:p-12 min-h-[550px] outline-none leading-loose text-right article-rendered-content border border-slate-200 transition-all focus:ring-4 focus:ring-blue-500/20 ${
@@ -8918,7 +9765,7 @@ export default function AdminCMS({
                         <textarea
                           rows="16"
                           value={pageForm.content}
-                          onChange={(e) => setPageForm({ ...pageForm, content: e.target.value })}
+                          onChange={(e) => setPageForm(prev => ({ ...prev, content: e.target.value }))}
                           className="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 text-emerald-400 font-mono text-xs leading-relaxed focus:outline-none focus:border-blue-500 text-left dir-ltr"
                         />
                       </div>
@@ -9669,12 +10516,7 @@ export default function AdminCMS({
                     {/* Primary Button: Select from Media Library */}
                     <button
                       type="button"
-                      onClick={() => {
-                        setMediaModalTarget('page_featured_image');
-                        setMediaTab('library');
-                        setSelectedMediaModalItem(null);
-                        setShowMediaModal(true);
-                      }}
+                      onClick={() => openMediaModal('page_featured_image', 'library')}
                       className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all font-simple cursor-pointer"
                     >
                       <ImageIcon className="w-4 h-4" />
@@ -13907,11 +14749,29 @@ export default function AdminCMS({
             return 0;
           });
 
-        const activeSelectedUrl = selectedMediaModalItem?.url || (mediaTab === 'url' ? mediaUrlInput : null);
+        const activeSelectedUrl = mediaTab === 'url'
+          ? (mediaUrlInput.trim() || null)
+          : (selectedMediaModalItem?.url || null);
+
+        const targetBadgeLabel = mediaModalTarget === 'featured_image'
+          ? 'ہدف: مضمون کی فیچرڈ تصویر (تھمب نیل)'
+          : mediaModalTarget === 'page_featured_image'
+            ? 'ہدف: صفحہ کی نمایاں تصویر'
+            : mediaModalTarget === 'replace_editor_image'
+              ? 'ہدف: منتخب شدہ تصویر کی تبدیلی'
+              : mediaModalTarget === 'page_editor'
+                ? 'ہدف: صفحہ کے متن کے اندر'
+                : 'ہدف: مضمون کے متن کے اندر';
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-            <div className="bg-white border border-slate-200 rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl text-right animate-in zoom-in-95 duration-150 overflow-hidden">
+          <div
+            onClick={closeMediaModal}
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white border border-slate-200 rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl text-right animate-in zoom-in-95 duration-150 overflow-hidden"
+            >
               
               {/* Modal Header */}
               <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 font-simple bg-slate-50/70 shrink-0">
@@ -13920,24 +14780,36 @@ export default function AdminCMS({
                     <ImageIcon className="w-5 h-5 text-blue-600" />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-slate-900">
-                      {mediaModalTarget === 'featured_image' 
-                        ? 'فیچرڈ تصویر منتخب کریں (Set Featured Image)' 
-                        : (mediaModalTarget === 'page_featured_image' ? 'صفحہ کی نمایاں تصویر منتخب کریں' : 'میڈیا مینیجر (Add Media)')}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold text-slate-900">
+                        {mediaModalTarget === 'featured_image'
+                          ? 'فیچرڈ تصویر منتخب کریں (Set Featured Image)'
+                          : mediaModalTarget === 'page_featured_image'
+                            ? 'صفحہ کی نمایاں تصویر منتخب کریں'
+                            : mediaModalTarget === 'replace_editor_image'
+                              ? 'مضمون کی تصویر تبدیل کریں (Replace Image)'
+                              : 'میڈیا مینیجر (Add Media)'}
+                      </h3>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        mediaModalTarget === 'featured_image' || mediaModalTarget === 'page_featured_image'
+                          ? 'bg-purple-50 text-purple-800 border-purple-200'
+                          : 'bg-blue-50 text-blue-800 border-blue-200'
+                      }`}>
+                        {targetBadgeLabel}
+                      </span>
+                    </div>
                     <p className="text-[11px] text-slate-500 font-sans">
-                      {mediaModalTarget === 'featured_image' 
-                        ? 'میڈیا لائبریری سے تصویر منتخب کریں یا اپنے کمپیوٹر سے نئی فائل اپلوڈ کریں' 
-                        : 'مضمون کیلئے تصاویر منتخب یا اپلوڈ کریں'}
+                      {mediaModalTarget === 'featured_image' || mediaModalTarget === 'page_featured_image'
+                        ? 'میڈیا لائبریری سے تصویر منتخب کریں یا اپنے کمپیوٹر سے نئی فائل اپلوڈ کریں'
+                        : mediaModalTarget === 'replace_editor_image'
+                          ? 'موجودہ تصویر کی جگہ لگانے کے لیے نئی تصویر منتخب کریں'
+                          : 'مضمون یا صفحے کے متن میں کرسر کے مقام پر شامل کرنے کے لیے تصویر منتخب کریں'}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowMediaModal(false);
-                    setSelectedMediaModalItem(null);
-                  }}
+                  onClick={closeMediaModal}
                   className="text-slate-400 hover:text-slate-700 p-1.5 rounded-xl hover:bg-slate-200/60 transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -14161,7 +15033,28 @@ export default function AdminCMS({
                     />
                     <div
                       onClick={() => mediaFileInputRef.current?.click()}
-                      className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-3xl p-12 text-center space-y-3 cursor-pointer transition-all bg-slate-50 hover:bg-blue-50/30 group"
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsMediaDragOver(true);
+                      }}
+                      onDragLeave={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsMediaDragOver(false);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsMediaDragOver(false);
+                        const droppedFile = e.dataTransfer?.files?.[0];
+                        if (droppedFile) processModalImageFile(droppedFile);
+                      }}
+                      className={`border-2 border-dashed rounded-3xl p-12 text-center space-y-3 cursor-pointer transition-all group ${
+                        isMediaDragOver
+                          ? 'border-blue-600 bg-blue-50 scale-[0.99]'
+                          : 'border-slate-300 hover:border-blue-500 bg-slate-50 hover:bg-blue-50/30'
+                      }`}
                     >
                       <div className="w-14 h-14 mx-auto rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center group-hover:scale-110 transition-transform shadow-xs">
                         <UploadCloud className="w-7 h-7 text-blue-600" />
@@ -14189,19 +15082,27 @@ export default function AdminCMS({
                       <input
                         type="url"
                         value={mediaUrlInput}
-                        onChange={(e) => setMediaUrlInput(e.target.value)}
+                        onChange={(e) => {
+                          setMediaUrlInput(e.target.value);
+                          setMediaUrlPreviewError(false);
+                        }}
                         placeholder="https://images.unsplash.com/photo-... یا کوئی بھی تصویری لنک"
                         className="w-full bg-white border border-slate-300 rounded-xl p-3 text-xs text-slate-800 focus:outline-none focus:border-blue-500 font-sans shadow-xs text-left dir-ltr"
                       />
                     </div>
-                    {mediaUrlInput && (
-                      <div className="h-44 rounded-2xl bg-slate-50 overflow-hidden border border-slate-200 flex items-center justify-center shadow-xs">
-                        <img 
-                          src={mediaUrlInput} 
-                          alt="Preview" 
-                          className="h-full object-cover" 
-                          onError={(e) => { e.target.style.display = 'none'; }}
-                        />
+                    {mediaUrlInput.trim() && (
+                      <div className="h-44 rounded-2xl bg-slate-50 overflow-hidden border border-slate-200 flex items-center justify-center shadow-xs p-2">
+                        {!mediaUrlPreviewError ? (
+                          <img
+                            src={mediaUrlInput.trim()}
+                            alt="Preview"
+                            className="h-full max-w-full object-contain rounded-xl"
+                            onLoad={() => setMediaUrlPreviewError(false)}
+                            onError={() => setMediaUrlPreviewError(true)}
+                          />
+                        ) : (
+                          <span className="text-xs text-rose-600 font-simple">تصویر کا پریویو لوڈ نہیں ہو سکا — براہ کرم درست ڈائریکٹ امیج لنک چیک کریں</span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -14238,8 +15139,8 @@ export default function AdminCMS({
                   </div>
                 )}
 
-                {/* Common Alignment & Caption Options (Only for Editor Insertion) */}
-                {mediaModalTarget === 'editor' && (
+                {/* Common Alignment & Caption Options (Only for Editor / Page Editor Insertion) */}
+                {(mediaModalTarget === 'editor' || mediaModalTarget === 'page_editor') && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-200 font-simple text-xs">
                     <div>
                       <label className="block text-slate-700 mb-1">الائنمنٹ:</label>
@@ -14314,10 +15215,7 @@ export default function AdminCMS({
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowMediaModal(false);
-                      setSelectedMediaModalItem(null);
-                    }}
+                    onClick={closeMediaModal}
                     className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-colors"
                   >
                     منسوخ کریں
@@ -14351,6 +15249,20 @@ export default function AdminCMS({
                       <CheckCircle2 className="w-4 h-4" />
                       <span>صفحے کی نمایاں تصویر مقرر کریں</span>
                     </button>
+                  ) : mediaModalTarget === 'replace_editor_image' ? (
+                    <button
+                      type="button"
+                      disabled={!activeSelectedUrl}
+                      onClick={() => handleInsertMediaFromModal(activeSelectedUrl)}
+                      className={`px-6 py-2.5 rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 ${
+                        activeSelectedUrl
+                          ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-purple-500/20 cursor-pointer'
+                          : 'bg-slate-300 text-slate-500 cursor-not-allowed shadow-none'
+                      }`}
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>منتخب تصویر تبدیل کریں (Replace Image)</span>
+                    </button>
                   ) : (
                     <button
                       type="button"
@@ -14363,7 +15275,7 @@ export default function AdminCMS({
                       }`}
                     >
                       <ImageIcon className="w-4 h-4" />
-                      <span>مضمون میں تصویر لگائیں (Insert into Post)</span>
+                      <span>{mediaModalTarget === 'page_editor' ? 'صفحے میں تصویر لگائیں (Insert into Page)' : 'مضمون میں تصویر لگائیں (Insert into Post)'}</span>
                     </button>
                   )}
                 </div>
@@ -14575,6 +15487,110 @@ export default function AdminCMS({
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* MODAL 4B: WORDPRESS INSERT / EDIT LINK MODAL */}
+      {/* ========================================================= */}
+      {showLinkModal && (
+        <div
+          onClick={() => {
+            activeLinkElementRef.current = null;
+            setShowLinkModal(false);
+          }}
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl text-right animate-in zoom-in-95 duration-150 font-simple"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <LinkIcon className="w-5 h-5 text-blue-600" />
+                <h3 className="text-base font-bold text-slate-900">
+                  {linkForm.isEditing ? 'لنک میں ترمیم کریں (Edit Link)' : 'ویب لنک شامل کریں (Insert Link)'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  activeLinkElementRef.current = null;
+                  setShowLinkModal(false);
+                }}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmInsertLink} className="space-y-4">
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">ویب لنک (URL) *</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={linkForm.url}
+                  onChange={(e) => setLinkForm(prev => ({ ...prev, url: e.target.value }))}
+                  placeholder="https://example.com"
+                  className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 font-mono text-left dir-ltr shadow-xs"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">لنک کا متن (Link Text)</label>
+                <input
+                  type="text"
+                  value={linkForm.text}
+                  onChange={(e) => setLinkForm(prev => ({ ...prev, text: e.target.value }))}
+                  placeholder="وہ تحریر جس پر لنک لگے گا..."
+                  className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 shadow-xs"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700 select-none">
+                <input
+                  type="checkbox"
+                  checked={linkForm.openInNewTab}
+                  onChange={(e) => setLinkForm(prev => ({ ...prev, openInNewTab: e.target.checked }))}
+                  className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                />
+                <span>نئے ٹیب میں کھولیں (Open link in a new tab)</span>
+              </label>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                {linkForm.isEditing ? (
+                  <button
+                    type="button"
+                    onClick={handleRemoveActiveLink}
+                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition-colors"
+                  >
+                    لنک ہٹائیں
+                  </button>
+                ) : <span />}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      activeLinkElementRef.current = null;
+                      setShowLinkModal(false);
+                    }}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs transition-colors"
+                  >
+                    منسوخ
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-xs"
+                  >
+                    {linkForm.isEditing ? 'لنک اپڈیٹ کریں' : 'لنک شامل کریں'}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}

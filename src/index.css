@@ -366,31 +366,66 @@
   font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', serif;
 }
 
-.article-rendered-content figure {
-  margin: 2rem auto !important;
-  text-align: center !important;
-  display: flex !important;
-  flex-direction: column !important;
-  align-items: center !important;
-  justify-content: center !important;
+.article-rendered-content::after,
+.visual-editor-content::after {
+  content: "";
+  display: table;
+  clear: both;
 }
 
-.article-rendered-content img {
-  max-width: 100% !important;
-  height: auto !important;
-  border-radius: 1rem !important;
-  margin: 1.25rem auto !important;
-  display: block !important;
-  box-shadow: 0 4px 10px -2px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.05) !important;
-  border: 1px solid rgba(226, 232, 240, 0.8) !important;
-  background-color: #ffffff !important;
+.article-rendered-content figure,
+.visual-editor-content figure {
+  margin: 1.5rem auto;
+  text-align: center;
+  display: block;
+  max-width: 100%;
 }
 
-.article-rendered-content figure figcaption {
-  font-family: 'Noto Nastaliq Urdu', serif !important;
-  font-size: 0.95rem !important;
-  color: #64748b !important;
-  margin-top: 0.5rem !important;
+.article-rendered-content img,
+.visual-editor-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 1rem;
+  margin: 1.25rem auto;
+  display: block;
+  box-shadow: 0 4px 10px -2px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  background-color: #ffffff;
+}
+
+.article-rendered-content figure img,
+.visual-editor-content figure img {
+  width: 100%;
+  margin: 0 auto;
+  display: block;
+}
+
+.article-rendered-content figure figcaption,
+.visual-editor-content figure figcaption {
+  font-family: 'Noto Nastaliq Urdu', serif;
+  font-size: 0.9rem;
+  color: #64748b;
+  margin-top: 0.5rem;
+  text-align: center;
+  line-height: 1.7;
+}
+
+.visual-editor-content img.editor-selected-image {
+  outline: 4px solid #2563eb !important;
+  outline-offset: 3px !important;
+  cursor: pointer !important;
+}
+
+.article-rendered-content a:not([class*="bg-"]),
+.visual-editor-content a:not([class*="bg-"]) {
+  color: #2563eb;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.article-rendered-content a:not([class*="bg-"]):hover,
+.visual-editor-content a:not([class*="bg-"]):hover {
+  color: #1d4ed8;
 }
 
 /* Doctor Rich Bio Formatting */
