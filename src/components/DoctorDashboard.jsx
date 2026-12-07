@@ -39,7 +39,7 @@ import { CITIES, SPECIALTIES, TREATMENT_TYPES } from '../data/mockData';
 import CityCombobox from './CityCombobox';
 import RichTextEditor from './RichTextEditor';
 import { compressImage, addMediaItemToLibrary } from '../utils/imageCompressor';
-import { uploadImageApi } from '../api';
+import { uploadImageApi, deleteUploadedImageApi } from '../api';
 
 export default function DoctorDashboard({ 
   doctor, 
@@ -77,6 +77,8 @@ export default function DoctorDashboard({
     treatmentType: doctor?.treatmentType || 'طب یونانی',
     clinicName: doctor?.clinicName || '',
     address: doctor?.address || '',
+    googleLocation: doctor?.googleLocation || '',
+    socialLink: doctor?.socialLink || doctor?.facebook || doctor?.youtube || '',
     timing: doctor?.timing || 'روزانہ: شام 4:00 تا رات 9:00 (اتوار چھٹی)',
     phone: doctor?.phone || '',
     whatsapp: doctor?.whatsapp || '',
@@ -327,14 +329,25 @@ export default function DoctorDashboard({
     }));
   };
 
-  // Handle Gallery Upload with Auto-compression (>= 1MB) & Media Library Sync
+  // Handle Gallery Upload (Max 3 images) with Auto-compression (>= 1MB) & Media Library Sync
+  const MAX_GALLERY_IMAGES = 3;
   const handleGalleryFileUpload = async (e) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
+
+    const currentCount = (formData.gallery || []).length;
+    const remainingSlots = MAX_GALLERY_IMAGES - currentCount;
+    if (remainingSlots <= 0) {
+      showNotification('فوٹو گیلری میں زیادہ سے زیادہ 3 تصاویر اپلوڈ کی جا سکتی ہیں۔ نئی تصویر لگانے کے لیے پہلے کوئی پرانی تصویر ڈیلیٹ کریں۔');
+      if (galleryFileInputRef.current) galleryFileInputRef.current.value = '';
+      return;
+    }
+
+    const filesToUpload = files.slice(0, remainingSlots);
     setIsUploadingGallery(true);
     try {
       const uploadedUrls = [];
-      for (const file of files) {
+      for (const file of filesToUpload) {
         const res = await compressImage(file, { maxDimension: 1280, quality: 0.82 });
         const finalUrl = (await uploadImageApi(res.file, {
           name: file.name,
@@ -355,9 +368,13 @@ export default function DoctorDashboard({
       if (uploadedUrls.length > 0) {
         setFormData(prev => ({
           ...prev,
-          gallery: [...(prev.gallery || []), ...uploadedUrls]
+          gallery: [...(prev.gallery || []), ...uploadedUrls].slice(0, MAX_GALLERY_IMAGES)
         }));
-        showNotification(`${uploadedUrls.length} تصاویر کامیابی سے کمپریس ہو کر میڈیا لائبریری میں شامل ہو گئیں`);
+        if (files.length > remainingSlots) {
+          showNotification(`زیادہ سے زیادہ 3 تصاویر کی حد ہے، اس لیے صرف ${uploadedUrls.length} تصویر شامل کی گئی۔`);
+        } else {
+          showNotification(`${uploadedUrls.length} تصویر کامیابی سے اپلوڈ ہو کر گیلری میں شامل ہو گئی`);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -368,24 +385,32 @@ export default function DoctorDashboard({
     }
   };
 
-  // Add Gallery Image via URL
+  // Add Gallery Image via URL (Max 3 images)
   const handleAddGalleryUrl = () => {
     if (!newGalleryUrlInput.trim()) return;
+    if ((formData.gallery || []).length >= MAX_GALLERY_IMAGES) {
+      showNotification('فوٹو گیلری میں زیادہ سے زیادہ 3 تصاویر کی اجازت ہے۔ نئی تصویر شامل کرنے کے لیے پہلے کوئی پرانی تصویر ڈیلیٹ کریں۔');
+      return;
+    }
     setFormData(prev => ({
       ...prev,
-      gallery: [...(prev.gallery || []), newGalleryUrlInput.trim()]
+      gallery: [...(prev.gallery || []), newGalleryUrlInput.trim()].slice(0, MAX_GALLERY_IMAGES)
     }));
     setNewGalleryUrlInput('');
     showNotification('تصویر کا لنک کامیابی سے شامل کر دیا گیا');
   };
 
-  // Remove Gallery Image
-  const handleRemoveGalleryImage = (indexToRemove) => {
+  // Remove Gallery Image & permanently delete from Hostinger hosting to free disk space
+  const handleRemoveGalleryImage = async (indexToRemove) => {
+    const urlToDelete = (formData.gallery || [])[indexToRemove];
     setFormData(prev => ({
       ...prev,
       gallery: (prev.gallery || []).filter((_, idx) => idx !== indexToRemove)
     }));
-    showNotification('تصویر گیلری سے ہٹا دی گئی');
+    if (urlToDelete && typeof urlToDelete === 'string' && urlToDelete.includes('/uploads/')) {
+      await deleteUploadedImageApi(urlToDelete);
+    }
+    showNotification('تصویر گیلری اور ہوسٹنگ سے مستقل طور پر ڈیلیٹ کر دی گئی');
   };
 
   // Save Profile Form
@@ -439,6 +464,10 @@ export default function DoctorDashboard({
       ...doctor,
       ...formData,
       gallery: formData.gallery || [],
+      googleLocation: (formData.googleLocation || '').trim(),
+      socialLink: (formData.socialLink || '').trim(),
+      facebook: /(facebook\.com|fb\.com|fb\.watch)/i.test(formData.socialLink || '') ? formData.socialLink.trim() : (doctor?.facebook || ''),
+      youtube: /(youtube\.com|youtu\.be)/i.test(formData.socialLink || '') ? formData.socialLink.trim() : (doctor?.youtube || ''),
       city: finalCityId,
       cityName: finalCityName,
       experience: Number(formData.experience) || 1,
@@ -448,6 +477,20 @@ export default function DoctorDashboard({
     onUpdateDoctor(updatedDoctor);
     showNotification('طبیب پروفائل اور مطب کی تمام ترتیبات کامیابی کے ساتھ محفوظ ہو گئیں!');
   };
+
+  // Compute missing mandatory fields for existing doctors logging in
+  const cleanAboutText = (formData.about || '').replace(/<[^>]*>/g, ' ').trim();
+  const dashboardBioWords = cleanAboutText ? cleanAboutText.split(/\s+/).filter(Boolean).length : 0;
+  const missingMandatoryFields = [
+    (!formData.image || formData.image === '/images/default_doctor.webp') && 'واضح انسانی پروفائل تصویر',
+    (!formData.clinicName || formData.clinicName.trim().length < 3) && 'مطب / کلینک کا نام',
+    (!/^QH-\d{3,8}-A$/i.test((formData.councilRegNo || '').trim())) && 'قومی کونسل رجسٹریشن نمبر (QH-45716-A)',
+    (!(formData.cityName || formData.city)?.trim()) && 'شہر کا نام',
+    (!formData.address || formData.address.trim().length < 10) && 'مطب کا تفصیلی پتہ',
+    (!formData.qualifications || formData.qualifications.trim().length < 3) && 'طبی اسناد و ڈگریاں',
+    (!/(facebook\.com|fb\.com|fb\.watch|youtube\.com|youtu\.be)\/[^\s]+/i.test((formData.socialLink || '').trim())) && 'فیس بک پیج / آئی ڈی یا یوٹیوب چینل کا لنک',
+    (dashboardBioWords < 50) && `معالج کا تفصیلی تعارف (کم از کم 50 الفاظ — موجودہ: ${dashboardBioWords})`
+  ].filter(Boolean);
 
   // Filter doctor's own published articles
   const doctorArticles = articlesList.filter(a => 
@@ -611,6 +654,92 @@ export default function DoctorDashboard({
           <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white border border-emerald-500/50 px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-3 text-xs font-bold animate-in slide-in-from-top-4 duration-200">
             <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
             <span>{notification}</span>
+          </div>
+        )}
+
+        {/* Mandatory Profile Completion Banner for Existing Doctors */}
+        {missingMandatoryFields.length > 0 && (
+          <div className="bg-red-50/90 border-2 border-red-300 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-red-200/80 pb-3">
+              <div className="flex items-center gap-2 text-red-900 font-bold text-sm font-simple">
+                <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                <span>اہم ہدایت: اپنی پروفائل کی لازمی معلومات مکمل کریں ({missingMandatoryFields.length} باقی)</span>
+              </div>
+              {activeTab !== 'profile' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('profile')}
+                  className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold font-simple self-start sm:self-auto"
+                >
+                  ابھی پروفائل مکمل کریں
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {missingMandatoryFields.map((item, idx) => (
+                <span
+                  key={idx}
+                  className="inline-flex items-center gap-1.5 bg-white border border-red-200 text-red-800 text-xs font-bold px-3 py-1 rounded-full font-simple"
+                >
+                  <span>⚠️</span>
+                  <span>{item}</span>
+                </span>
+              ))}
+            </div>
+
+            {/* Quick inputs for Social Link & Google Location right inside the completion box */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1 font-simple">
+                  فیس بک پیج / آئی ڈی یا یوٹیوب چینل کا لنک (لازمی): *
+                </label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={formData.socialLink || ''}
+                  onChange={(e) => setFormData(prev => ({ ...prev, socialLink: e.target.value }))}
+                  placeholder="https://facebook.com/yourpage یا https://youtube.com/@channel"
+                  className="w-full bg-white border border-red-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-red-400 font-sans"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1 font-simple">
+                  گوگل میپس لوکیشن لنک (Google Location):
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={formData.googleLocation || ''}
+                    onChange={(e) => setFormData(prev => ({ ...prev, googleLocation: e.target.value }))}
+                    placeholder="https://maps.app.goo.gl/..."
+                    className="flex-1 bg-white border border-red-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-red-400 font-sans"
+                  />
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                      [formData.clinicName, formData.address, formData.cityName].filter(Boolean).join(' ') || 'Pakistan'
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold font-simple shrink-0"
+                  >
+                    میپس
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleSaveProfile}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold font-simple shadow-xs flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>تبدیلیاں محفوظ کریں</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -1334,10 +1463,20 @@ export default function DoctorDashboard({
                     اپنی اصل تعلیمی اسناد، ڈگری، وزیٹنگ کارڈ، پمفلٹ یا مطب کی تصاویر لگائیں جو مریضوں کو پبلک پروفائل پر نظر آئیں گی۔
                   </p>
                 </div>
-                <span className="text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1 rounded-full font-bold font-sans self-start sm:self-auto">
-                  کل تصاویر: {(formData.gallery || []).length}
+                <span className={`text-xs border px-3 py-1 rounded-full font-bold font-sans self-start sm:self-auto ${
+                  (formData.gallery || []).length >= MAX_GALLERY_IMAGES
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                }`}>
+                  کل تصاویر: {(formData.gallery || []).length} / {MAX_GALLERY_IMAGES}
                 </span>
               </div>
+
+              {(formData.gallery || []).length >= MAX_GALLERY_IMAGES && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 font-bold font-simple">
+                  ⚠️ فوٹو گیلری میں زیادہ سے زیادہ 3 تصاویر کی حد مکمل ہو چکی ہے۔ نئی تصویر اپلوڈ کرنے کے لیے پہلے نیچے سے کوئی ایک تصویر ڈیلیٹ کریں۔
+                </div>
+              )}
 
               {/* Upload Action Area */}
               <div className="bg-slate-50 border border-dashed border-slate-300 rounded-2xl p-4 sm:p-6 text-center space-y-4">
@@ -1347,15 +1486,16 @@ export default function DoctorDashboard({
                   onChange={handleGalleryFileUpload}
                   accept="image/*"
                   multiple
+                  disabled={(formData.gallery || []).length >= MAX_GALLERY_IMAGES}
                   className="hidden"
                 />
                 
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
                   <button
                     type="button"
-                    disabled={isUploadingGallery}
+                    disabled={isUploadingGallery || (formData.gallery || []).length >= MAX_GALLERY_IMAGES}
                     onClick={() => galleryFileInputRef.current?.click()}
-                    className="w-full sm:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 font-simple"
+                    className="w-full sm:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 font-simple"
                   >
                     {isUploadingGallery ? (
                       <>
@@ -1365,7 +1505,11 @@ export default function DoctorDashboard({
                     ) : (
                       <>
                         <UploadCloud className="w-4 h-4" />
-                        <span>موبائل یا کمپیوٹر سے تصاویر اپلوڈ کریں</span>
+                        <span>
+                          {(formData.gallery || []).length >= MAX_GALLERY_IMAGES
+                            ? 'زیادہ سے زیادہ 3 تصاویر مکمل ہو گئیں'
+                            : 'موبائل یا کمپیوٹر سے تصاویر اپلوڈ کریں (زیادہ سے زیادہ 3)'}
+                        </span>
                       </>
                     )}
                   </button>
@@ -1375,6 +1519,7 @@ export default function DoctorDashboard({
                   <div className="flex items-center gap-2 w-full sm:w-auto flex-1 max-w-md">
                     <input
                       type="url"
+                      disabled={(formData.gallery || []).length >= MAX_GALLERY_IMAGES}
                       value={newGalleryUrlInput}
                       onChange={(e) => setNewGalleryUrlInput(e.target.value)}
                       onKeyDown={(e) => {
@@ -1384,13 +1529,14 @@ export default function DoctorDashboard({
                         }
                       }}
                       placeholder="تصویر کا URL درج کریں..."
-                      className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-sans"
+                      className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-sans disabled:bg-slate-100"
                       dir="ltr"
                     />
                     <button
                       type="button"
+                      disabled={(formData.gallery || []).length >= MAX_GALLERY_IMAGES}
                       onClick={handleAddGalleryUrl}
-                      className="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold font-simple shrink-0"
+                      className="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold font-simple shrink-0"
                     >
                       شامل کریں
                     </button>

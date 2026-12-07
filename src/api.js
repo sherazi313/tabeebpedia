@@ -271,6 +271,27 @@ export const saveGlossaryApi = async (glossary) => {
   }
 };
 
+// Delete an uploaded image from Hostinger hosting (/uploads/) to free disk space
+export const deleteUploadedImageApi = async (imageUrl) => {
+  if (!imageUrl || typeof imageUrl !== 'string' || !imageUrl.includes('/uploads/')) {
+    return false;
+  }
+  try {
+    const res = await fetch('/api/upload.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', url: imageUrl })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return Boolean(data && data.status === 'success');
+    }
+  } catch (err) {
+    console.warn('Could not delete image from hosting:', err);
+  }
+  return false;
+};
+
 export const fetchLiveMedia = async () => {
   let data = await apiFetch(`/api/media.php?v=${Date.now()}`);
   if (!data || !Array.isArray(data) || data.length === 0) {
