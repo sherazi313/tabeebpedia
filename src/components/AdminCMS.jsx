@@ -1799,7 +1799,14 @@ export default function AdminCMS({
   });
 
   const visualEditorRef = useRef(null);
+  const editorCanvasWrapperRef = useRef(null);
   const pageVisualEditorRef = useRef(null);
+  const codeEditorRef = useRef(null);
+  const pageCodeEditorRef = useRef(null);
+  const pendingCodeCursorPosRef = useRef(null);
+  const pendingPageCodeCursorPosRef = useRef(null);
+  const [imgOverlayRect, setImgOverlayRect] = useState(null);
+  const [isResizingImg, setIsResizingImg] = useState(false);
   // Handle Featured Image Upload from Computer for Page
   const handlePageFeaturedImageUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -2396,7 +2403,11 @@ export default function AdminCMS({
   const restoreSelection = (fallbackToEnd = false) => {
     const el = getActiveEditorElement();
     if (!el) return false;
-    el.focus();
+    try {
+      el.focus({ preventScroll: true });
+    } catch (e) {
+      el.focus();
+    }
     if (savedSelectionRef.current) {
       try {
         const container = savedSelectionRef.current.commonAncestorContainer;
@@ -2454,7 +2465,14 @@ export default function AdminCMS({
     const activeEl = isPage ? pageVisualEditorRef.current : visualEditorRef.current;
     if (!activeEl) return false;
 
-    activeEl.focus();
+    const prevScrollX = window.scrollX;
+    const prevScrollY = window.scrollY;
+
+    try {
+      activeEl.focus({ preventScroll: true });
+    } catch (e) {
+      activeEl.focus();
+    }
     let restored = false;
     if (savedSelectionRef.current) {
       try {
@@ -2522,6 +2540,11 @@ export default function AdminCMS({
     if (!isPage) {
       setTimeout(updateActiveFormats, 50);
     }
+    // Keep scroll position exactly where the user was (prevent jump to top)
+    window.scrollTo(prevScrollX, prevScrollY);
+    requestAnimationFrame(() => {
+      window.scrollTo(prevScrollX, prevScrollY);
+    });
     return true;
   };
 
@@ -2930,14 +2953,202 @@ export default function AdminCMS({
     saveCurrentSelection();
   };
 
-  // Intercept paste from MS Word / Office and clean on the fly
+  // Extract clean HTML along with the exact start/end character offsets of the visual cursor or selection
+  const extractHtmlWithCursorOffset = (editorEl) => {
+    if (!editorEl) return { html: '', selectionStart: null, selectionEnd: null };
+    if (selectedImgElement) {
+      selectedImgElement.classList.remove('editor-selected-image');
+      setSelectedImgElement(null);
+    }
+
+    const START_MARKER = '__TP_SEL_START_MARKER__';
+    const END_MARKER = '__TP_SEL_END_MARKER__';
+    let range = null;
+    try {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const currentRange = sel.getRangeAt(0);
+        if (editorEl.contains(currentRange.commonAncestorContainer) || currentRange.commonAncestorContainer === editorEl) {
+          range = currentRange.cloneRange();
+        }
+      }
+      if (!range && savedSelectionRef.current) {
+        const container = savedSelectionRef.current.commonAncestorContainer;
+        if (editorEl.contains(container) || container === editorEl) {
+          range = savedSelectionRef.current.cloneRange();
+        }
+      }
+    } catch (e) {
+      range = null;
+    }
+
+    if (range) {
+      try {
+        const isCollapsed = range.collapsed;
+        let endMarkerNode = null;
+
+        if (!isCollapsed) {
+          const endRange = range.cloneRange();
+          endRange.collapse(false);
+          endMarkerNode = document.createTextNode(END_MARKER);
+          endRange.insertNode(endMarkerNode);
+        }
+
+        const startRange = range.cloneRange();
+        startRange.collapse(true);
+        const startMarkerNode = document.createTextNode(START_MARKER);
+        startRange.insertNode(startMarkerNode);
+
+        const htmlWithMarkers = getCleanEditorHtml(editorEl);
+
+        if (startMarkerNode.parentNode) {
+          startMarkerNode.parentNode.removeChild(startMarkerNode);
+        }
+        if (endMarkerNode && endMarkerNode.parentNode) {
+          endMarkerNode.parentNode.removeChild(endMarkerNode);
+        }
+
+        const startIdx = htmlWithMarkers.indexOf(START_MARKER);
+        const withoutStart = startIdx >= 0 ? htmlWithMarkers.replace(START_MARKER, '') : htmlWithMarkers;
+
+        if (isCollapsed) {
+          return {
+            html: withoutStart,
+            selectionStart: startIdx >= 0 ? startIdx : null,
+            selectionEnd: startIdx >= 0 ? startIdx : null
+          };
+        }
+
+        const endIdx = withoutStart.indexOf(END_MARKER);
+        const cleanHtml = endIdx >= 0 ? withoutStart.replace(END_MARKER, '') : withoutStart;
+
+        return {
+          html: cleanHtml,
+          selectionStart: startIdx >= 0 ? startIdx : null,
+          selectionEnd: endIdx >= 0 ? endIdx : (startIdx >= 0 ? startIdx : null)
+        };
+      } catch (e) {
+        // Fallback if marker insertion fails
+      }
+    }
+
+    return { html: getCleanEditorHtml(editorEl), selectionStart: null, selectionEnd: null };
+  };
+
+  // Focus and scroll Code Mode textarea to the exact cursor/selection from Visual Mode
+  useEffect(() => {
+    if (editorMode === 'code' && codeEditorRef.current) {
+      const selInfo = pendingCodeCursorPosRef.current;
+      const ta = codeEditorRef.current;
+      requestAnimationFrame(() => {
+        if (!ta) return;
+        ta.focus();
+        if (selInfo && typeof selInfo.start === 'number' && selInfo.start >= 0) {
+          const safeStart = Math.min(selInfo.start, ta.value.length);
+          const safeEnd = typeof selInfo.end === 'number' && selInfo.end >= safeStart
+            ? Math.min(selInfo.end, ta.value.length)
+            : safeStart;
+          ta.setSelectionRange(safeStart, safeEnd);
+          const textBefore = ta.value.slice(0, safeStart);
+          const lineCount = textBefore.split('\n').length;
+          const totalLines = Math.max(1, ta.value.split('\n').length);
+          if (ta.scrollHeight > ta.clientHeight) {
+            ta.scrollTop = Math.max(0, (lineCount / totalLines) * ta.scrollHeight - ta.clientHeight / 2);
+          }
+          pendingCodeCursorPosRef.current = null;
+        }
+      });
+    }
+  }, [editorMode]);
+
+  useEffect(() => {
+    if (pageEditorMode === 'code' && pageCodeEditorRef.current) {
+      const selInfo = pendingPageCodeCursorPosRef.current;
+      const ta = pageCodeEditorRef.current;
+      requestAnimationFrame(() => {
+        if (!ta) return;
+        ta.focus();
+        if (selInfo && typeof selInfo.start === 'number' && selInfo.start >= 0) {
+          const safeStart = Math.min(selInfo.start, ta.value.length);
+          const safeEnd = typeof selInfo.end === 'number' && selInfo.end >= safeStart
+            ? Math.min(selInfo.end, ta.value.length)
+            : safeStart;
+          ta.setSelectionRange(safeStart, safeEnd);
+          const textBefore = ta.value.slice(0, safeStart);
+          const lineCount = textBefore.split('\n').length;
+          const totalLines = Math.max(1, ta.value.split('\n').length);
+          if (ta.scrollHeight > ta.clientHeight) {
+            ta.scrollTop = Math.max(0, (lineCount / totalLines) * ta.scrollHeight - ta.clientHeight / 2);
+          }
+          pendingPageCodeCursorPosRef.current = null;
+        }
+      });
+    }
+  }, [pageEditorMode]);
+
+  // Intercept paste: smart embed codes / YouTube URLs + MS Word / Office cleanup
   const handleEditorPaste = (e) => {
     const clipboardData = e.clipboardData || window.clipboardData;
     if (!clipboardData) return;
 
     const html = clipboardData.getData('text/html');
-    const text = clipboardData.getData('text/plain');
+    const text = (clipboardData.getData('text/plain') || '').trim();
 
+    // 1. Direct HTML Embed Code Paste (iframe, video, audio, blockquote, embed, object, etc.)
+    const isEmbedCode =
+      text &&
+      /^<(iframe|blockquote|embed|object|video|audio|figure|div|section|script)\b/i.test(text) &&
+      /<(iframe|embed|object|video|audio|blockquote|script)\b/i.test(text);
+
+    if (isEmbedCode) {
+      e.preventDefault();
+      const isBareIframe = /^<iframe\b/i.test(text);
+      const embedHtml = isBareIframe
+        ? `<div class="my-4 w-full overflow-hidden rounded-xl" style="max-width:100%;">${text}</div><p><br></p>`
+        : `${text}<p><br></p>`;
+
+      document.execCommand('insertHTML', false, embedHtml);
+
+      const activeEl = getActiveEditorElement();
+      if (activeEl) {
+        const cleanHtml = getCleanEditorHtml(activeEl);
+        if (adminTab === 'new-page') {
+          setPageForm(prev => ({ ...prev, content: cleanHtml }));
+        } else {
+          setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+        }
+      }
+      saveCurrentSelection();
+      showNotification('ایمبیڈ کوڈ کامیابی سے شامل ہو گیا!');
+      return;
+    }
+
+    // 2. Direct YouTube URL Paste -> Auto-convert to responsive video embed
+    const ytMatch = text.match(
+      /^(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})(?:[?&][^\s]*)?$/i
+    );
+    if (ytMatch && ytMatch[1]) {
+      e.preventDefault();
+      const videoId = ytMatch[1];
+      const ytEmbedHtml = `<div class="my-4 w-full overflow-hidden rounded-xl" style="position:relative;padding-bottom:56.25%;height:0;max-width:100%;"><iframe src="https://www.youtube.com/embed/${videoId}" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div><p><br></p>`;
+
+      document.execCommand('insertHTML', false, ytEmbedHtml);
+
+      const activeEl = getActiveEditorElement();
+      if (activeEl) {
+        const cleanHtml = getCleanEditorHtml(activeEl);
+        if (adminTab === 'new-page') {
+          setPageForm(prev => ({ ...prev, content: cleanHtml }));
+        } else {
+          setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+        }
+      }
+      saveCurrentSelection();
+      showNotification('یوٹیوب ویڈیو کامیابی سے ایمبیڈ ہو گئی!');
+      return;
+    }
+
+    // 3. MS Word / Office paste cleanup
     if (html && (html.includes('Mso') || html.includes('mso-') || html.includes('urn:schemas-microsoft-com') || html.includes('<font') || html.includes('font-size:'))) {
       e.preventDefault();
       const cleanedHtml = cleanWordHtml(html);
@@ -3614,6 +3825,110 @@ export default function AdminCMS({
       }
     }
     saveCurrentSelection();
+  };
+
+  // Sync Image Resize Overlay position & handle Delete/Backspace keyboard shortcut
+  useEffect(() => {
+    const updateOverlay = () => {
+      if (
+        !selectedImgElement ||
+        editorMode !== 'visual' ||
+        !editorCanvasWrapperRef.current ||
+        !visualEditorRef.current?.contains(selectedImgElement)
+      ) {
+        setImgOverlayRect(null);
+        return;
+      }
+      const wrapperRect = editorCanvasWrapperRef.current.getBoundingClientRect();
+      const imgRect = selectedImgElement.getBoundingClientRect();
+      setImgOverlayRect({
+        top: imgRect.top - wrapperRect.top,
+        left: imgRect.left - wrapperRect.left,
+        width: imgRect.width,
+        height: imgRect.height
+      });
+    };
+
+    updateOverlay();
+    const timer = setTimeout(updateOverlay, 60);
+    window.addEventListener('resize', updateOverlay);
+
+    const handleGlobalKeyDown = (e) => {
+      if (!selectedImgElement || editorMode !== 'visual') return;
+      const tag = document.activeElement?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (visualEditorRef.current?.contains(selectedImgElement)) {
+          e.preventDefault();
+          handleDeleteSelectedImage();
+        }
+      } else if (e.key === 'Escape') {
+        selectedImgElement.classList.remove('editor-selected-image');
+        setSelectedImgElement(null);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', updateOverlay);
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+    };
+  }, [selectedImgElement, selectedImgProps, editorMode]);
+
+  // Drag corner handle to smoothly resize selected image
+  const handleStartImageResize = (e, corner) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!selectedImgElement || !visualEditorRef.current) return;
+
+    const figureEl = selectedImgElement.closest('figure');
+    const container = figureEl || selectedImgElement;
+    const startX = e.clientX;
+    const startWidth = selectedImgElement.getBoundingClientRect().width;
+    const editorInnerWidth = Math.max(200, visualEditorRef.current.clientWidth - 64);
+
+    setIsResizingImg(true);
+
+    const onMouseMove = (moveEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const isLeftHandle = corner === 'nw' || corner === 'sw';
+      const delta = isLeftHandle ? -dx : dx;
+      const newWidthPx = Math.max(80, Math.min(editorInnerWidth, startWidth + delta));
+      const newPercent = Math.max(10, Math.min(100, Math.round((newWidthPx / editorInnerWidth) * 100)));
+
+      container.style.width = `${newPercent}%`;
+      container.removeAttribute('width');
+      if (figureEl) {
+        selectedImgElement.style.width = '100%';
+        selectedImgElement.removeAttribute('width');
+      }
+      selectedImgElement.style.height = 'auto';
+
+      if (editorCanvasWrapperRef.current) {
+        const wrapperRect = editorCanvasWrapperRef.current.getBoundingClientRect();
+        const imgRect = selectedImgElement.getBoundingClientRect();
+        setImgOverlayRect({
+          top: imgRect.top - wrapperRect.top,
+          left: imgRect.left - wrapperRect.left,
+          width: imgRect.width,
+          height: imgRect.height
+        });
+      }
+      setSelectedImgProps(prev => ({ ...prev, widthPercent: newPercent }));
+    };
+
+    const onMouseUp = () => {
+      setIsResizingImg(false);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      if (selectedImgElement) {
+        syncSelectedImageEditor(selectedImgElement);
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
   };
 
   // Apply Image Width / Size
@@ -5327,14 +5642,12 @@ export default function AdminCMS({
 
                           <button
                             type="button"
+                            onMouseDown={() => saveCurrentSelection()}
                             onClick={() => {
                               if (editorMode === 'visual' && visualEditorRef.current) {
-                                if (selectedImgElement) {
-                          selectedImgElement.classList.remove('editor-selected-image');
-                          setSelectedImgElement(null);
-                        }
-                        const cleanHtml = getCleanEditorHtml(visualEditorRef.current);
-                        setArticleForm(prev => ({ ...prev, content: cleanHtml }));
+                                const { html, selectionStart, selectionEnd } = extractHtmlWithCursorOffset(visualEditorRef.current);
+                                pendingCodeCursorPosRef.current = selectionStart !== null ? { start: selectionStart, end: selectionEnd } : null;
+                                setArticleForm(prev => ({ ...prev, content: html }));
                               }
                               setEditorMode('code');
                             }}
@@ -6233,7 +6546,7 @@ export default function AdminCMS({
 
                     {/* VISUAL CONTENTEDITABLE CANVAS */}
                     {editorMode === 'visual' && (
-                      <div className="relative">
+                      <div ref={editorCanvasWrapperRef} className="relative">
                         <div
                           ref={visualEditorRef}
                           contentEditable
@@ -6283,6 +6596,49 @@ export default function AdminCMS({
                           style={{ direction: 'rtl', textAlign: 'right', fontSize: '14px' }}
                         />
 
+                        {/* Interactive 4-Corner Drag-to-Resize Overlay for Selected Image */}
+                        {selectedImgElement && imgOverlayRect && (
+                          <div
+                            className="pointer-events-none absolute z-20 border-2 border-blue-500 rounded-sm transition-none"
+                            style={{
+                              top: `${imgOverlayRect.top}px`,
+                              left: `${imgOverlayRect.left}px`,
+                              width: `${imgOverlayRect.width}px`,
+                              height: `${imgOverlayRect.height}px`
+                            }}
+                          >
+                            {/* Live Size Badge */}
+                            <div className="absolute -top-6 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-[10px] font-mono px-2 py-0.5 rounded shadow-sm whitespace-nowrap">
+                              {Math.round(imgOverlayRect.width)}px ({selectedImgProps.widthPercent}%)
+                            </div>
+
+                            {/* NW Corner Handle */}
+                            <div
+                              onMouseDown={(e) => handleStartImageResize(e, 'nw')}
+                              title="کونے سے کھینچ کر سائز تبدیل کریں"
+                              className="pointer-events-auto absolute -top-2 -left-2 w-4 h-4 bg-white border-2 border-blue-600 rounded-sm shadow cursor-nwse-resize hover:bg-blue-600 transition-colors"
+                            />
+                            {/* NE Corner Handle */}
+                            <div
+                              onMouseDown={(e) => handleStartImageResize(e, 'ne')}
+                              title="کونے سے کھینچ کر سائز تبدیل کریں"
+                              className="pointer-events-auto absolute -top-2 -right-2 w-4 h-4 bg-white border-2 border-blue-600 rounded-sm shadow cursor-nesw-resize hover:bg-blue-600 transition-colors"
+                            />
+                            {/* SW Corner Handle */}
+                            <div
+                              onMouseDown={(e) => handleStartImageResize(e, 'sw')}
+                              title="کونے سے کھینچ کر سائز تبدیل کریں"
+                              className="pointer-events-auto absolute -bottom-2 -left-2 w-4 h-4 bg-white border-2 border-blue-600 rounded-sm shadow cursor-nesw-resize hover:bg-blue-600 transition-colors"
+                            />
+                            {/* SE Corner Handle */}
+                            <div
+                              onMouseDown={(e) => handleStartImageResize(e, 'se')}
+                              title="کونے سے کھینچ کر سائز تبدیل کریں"
+                              className="pointer-events-auto absolute -bottom-2 -right-2 w-4 h-4 bg-white border-2 border-blue-600 rounded-sm shadow cursor-nwse-resize hover:bg-blue-600 transition-colors"
+                            />
+                          </div>
+                        )}
+
                         {/* Bottom Status Bar */}
                         <div className="bg-slate-100 px-4 py-2 border-t border-slate-200 rounded-b-3xl flex items-center justify-between text-xs text-slate-600 font-sans">
                           <div className="flex items-center gap-3">
@@ -6309,6 +6665,7 @@ export default function AdminCMS({
                           <span className="text-[11px] text-slate-500">کوڈ میں براہ راست ترمیم کر سکتے ہیں</span>
                         </div>
                         <textarea
+                          ref={codeEditorRef}
                           rows={24}
                           value={articleForm.content}
                           onChange={(e) => setArticleForm(prev => ({ ...prev, content: e.target.value }))}
@@ -6593,7 +6950,7 @@ export default function AdminCMS({
                       />
                     </div>
 
-                    {/* Categories Hierarchical Tree List */}
+                    {/* Categories Hierarchical Tree List (Selected categories pinned to top) */}
                     <div className="space-y-1 max-h-64 overflow-y-auto p-0.5 font-simple text-xs custom-scrollbar">
                       {hierarchicalCategories
                         .filter(cat => !categorySearchMeta || cat.name.toLowerCase().includes(categorySearchMeta.toLowerCase()))
@@ -6602,6 +6959,10 @@ export default function AdminCMS({
                             articleForm.category === cat.id ||
                             articleForm.category === cat.name ||
                             articleForm.category === cat.slug;
+                          return { cat, isChecked };
+                        })
+                        .sort((a, b) => Number(b.isChecked) - Number(a.isChecked))
+                        .map(({ cat, isChecked }) => {
                           return (
                             <label
                               key={cat.id || cat.slug || cat.name}
@@ -9663,14 +10024,12 @@ export default function AdminCMS({
                           </button>
                           <button
                             type="button"
+                            onMouseDown={() => saveCurrentSelection()}
                             onClick={() => {
-                              if (selectedImgElement) {
-                                selectedImgElement.classList.remove('editor-selected-image');
-                                setSelectedImgElement(null);
-                              }
                               if (pageVisualEditorRef.current) {
-                                const cleanHtml = getCleanEditorHtml(pageVisualEditorRef.current);
-                                setPageForm(prev => ({ ...prev, content: cleanHtml }));
+                                const { html, selectionStart, selectionEnd } = extractHtmlWithCursorOffset(pageVisualEditorRef.current);
+                                pendingPageCodeCursorPosRef.current = selectionStart !== null ? { start: selectionStart, end: selectionEnd } : null;
+                                setPageForm(prev => ({ ...prev, content: html }));
                               }
                               setPageEditorMode('code');
                             }}
@@ -9763,6 +10122,7 @@ export default function AdminCMS({
                           </button>
                         </div>
                         <textarea
+                          ref={pageCodeEditorRef}
                           rows="16"
                           value={pageForm.content}
                           onChange={(e) => setPageForm(prev => ({ ...prev, content: e.target.value }))}

@@ -25,7 +25,9 @@ import {
   UploadCloud,
   Loader2,
   Trash2,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Globe,
+  Navigation
 } from 'lucide-react';
 import { CITIES, SPECIALTIES, TREATMENT_TYPES, DOCTORS } from '../data/mockData';
 import CityCombobox from './CityCombobox';
@@ -73,13 +75,15 @@ export default function DoctorAuthModal({
     confirmPassword: '',
     whatsapp: '',
     phone: '',
-    city: 'lahore',
-    cityName: 'لاہور',
+    city: '',
+    cityName: '',
     treatmentType: 'طب یونانی',
-    qualifications: 'فاضل طب والجراحت (FTJ)',
+    qualifications: '',
     councilRegNo: '',
     clinicName: '',
     address: '',
+    googleLocation: '',
+    socialLink: '',
     timing: 'روزانہ: شام 4:00 تا رات 9:00 (اتوار چھٹی)',
     fee: 500,
     onlineFee: 800,
@@ -93,9 +97,75 @@ export default function DoctorAuthModal({
       reviews: [],
     image: '/images/default_doctor.webp',
     specialties: ['امراض معدہ، گیس و تبخیر'],
-    about: 'طب یونانی اور ہربل طریقہ علاج کے ذریعے مریضوں کی خدمت۔',
+    about: '',
     agreedToTerms: true
   });
+
+  const [isDetectingLocation, setIsDetectingLocation] = useState(false);
+  const [locationNotice, setLocationNotice] = useState('');
+
+  // Validation helpers for progressive mandatory registration
+  const containsUrdu = (text) => /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text || '');
+  const isPureEnglish = (text) => /[a-zA-Z]/.test(text || '') && !containsUrdu(text || '');
+  const isValidSocialLink = (url) => {
+    const clean = (url || '').trim().toLowerCase();
+    if (!clean) return false;
+    return /(facebook\.com|fb\.com|fb\.watch|youtube\.com|youtu\.be)\/[^\s]+/i.test(clean);
+  };
+  const bioWordCount = signupForm.about.trim() ? signupForm.about.trim().split(/\s+/).filter(Boolean).length : 0;
+
+  const step1Done = Boolean(signupForm.image && signupForm.image !== '/images/default_doctor.webp');
+  const step2Done = Boolean(
+    signupForm.name.trim().length >= 3 &&
+    !isPureEnglish(signupForm.name.trim()) &&
+    signupForm.email.trim().includes('@') &&
+    signupForm.whatsapp.trim().replace(/[^0-9]/g, '').length >= 10 &&
+    signupForm.password.length >= 6 &&
+    signupForm.password === signupForm.confirmPassword
+  );
+  const step3Done = Boolean(
+    signupForm.clinicName.trim().length >= 3 &&
+    !isPureEnglish(signupForm.clinicName.trim()) &&
+    signupForm.councilRegNo.trim().length >= 3
+  );
+  const step4Done = Boolean(
+    (signupForm.cityName || signupForm.city).trim().length > 0 &&
+    !isPureEnglish((signupForm.cityName || '').trim()) &&
+    signupForm.address.trim().length >= 10 &&
+    !isPureEnglish(signupForm.address.trim())
+  );
+  const step5Done = Boolean(
+    signupForm.qualifications.trim().length >= 3 &&
+    isValidSocialLink(signupForm.socialLink)
+  );
+  const step6Done = Boolean(
+    bioWordCount >= 100 &&
+    !isPureEnglish(signupForm.about.trim())
+  );
+  const allStepsDone = step1Done && step2Done && step3Done && step4Done && step5Done && step6Done;
+
+  const handleDetectGoogleLocation = () => {
+    setLocationNotice('');
+    if (!navigator.geolocation) {
+      setLocationNotice('آپ کے براؤزر میں خودکار لوکیشن دستیاب نہیں، براہ کرم گوگل میپس لنک خود پیسٹ کریں۔');
+      return;
+    }
+    setIsDetectingLocation(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        const mapsUrl = `https://www.google.com/maps?q=${latitude.toFixed(6)},${longitude.toFixed(6)}`;
+        setSignupForm(prev => ({ ...prev, googleLocation: mapsUrl }));
+        setLocationNotice('موجودہ گوگل لوکیشن کامیابی سے حاصل کر لی گئی!');
+        setIsDetectingLocation(false);
+      },
+      () => {
+        setLocationNotice('لوکیشن کی اجازت نہیں ملی۔ آپ گوگل میپس سے لوکیشن لنک کاپی کر کے یہاں پیسٹ کر سکتے ہیں۔');
+        setIsDetectingLocation(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
     const [isUploadingSignupPhoto, setIsUploadingSignupPhoto] = useState(false);
   const [photoCompressionNotice, setPhotoCompressionNotice] = useState('');
@@ -221,17 +291,35 @@ export default function DoctorAuthModal({
     e.preventDefault();
     setErrorMessage('');
 
+    // 1. Mandatory Clear Profile Photo
+    if (!signupForm.image || signupForm.image === '/images/default_doctor.webp') {
+      setErrorMessage('براہ کرم اپنی صاف اور واضح انسانی تصویر (جس میں چہرہ واضح نظر آرہا ہو) پروفائل میں اپلوڈ کریں۔ بغیر تصویر کے رجسٹریشن ممکن نہیں۔');
+      return;
+    }
+
     if (!signupForm.name.trim()) {
       setErrorMessage('براہ کرم اپنا پورا نام درج کریں');
       return;
     }
 
-    // Urdu Language Restriction Checks
-    const containsUrdu = (text) => /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text || '');
-    const isPureEnglish = (text) => /[a-zA-Z]/.test(text || '') && !containsUrdu(text || '');
-
     if (isPureEnglish(signupForm.name.trim())) {
       setErrorMessage('براہ کرم اپنا نام صرف اردو رسم الخط میں درج فرمائیں (مثلاً: حکیم محمد احمد)');
+      return;
+    }
+    if (!signupForm.email.trim() || !signupForm.email.includes('@')) {
+      setErrorMessage('براہ کرم درست ای میل ایڈریس درج کریں');
+      return;
+    }
+    if (!signupForm.whatsapp.trim() || signupForm.whatsapp.trim().replace(/[^0-9]/g, '').length < 10) {
+      setErrorMessage('براہ کرم درست واٹس ایپ / رابطہ نمبر درج کریں');
+      return;
+    }
+    if (!signupForm.password || signupForm.password.length < 6) {
+      setErrorMessage('پاس ورڈ کم از کم 6 ہندسوں یا حروف پر مشتمل ہونا چاہیے');
+      return;
+    }
+    if (signupForm.password !== signupForm.confirmPassword) {
+      setErrorMessage('پاس ورڈز میں مطابقت نہیں ہے');
       return;
     }
     if (!signupForm.clinicName.trim()) {
@@ -242,15 +330,39 @@ export default function DoctorAuthModal({
       setErrorMessage('براہ کرم مطب / کلینک کا نام اردو زبان میں درج فرمائیں (مثلاً: الشفاء دواخانہ)');
       return;
     }
+    if (!signupForm.councilRegNo.trim() || signupForm.councilRegNo.trim().length < 3) {
+      setErrorMessage('براہ کرم قومی کونسل برائے طب رجسٹریشن نمبر (Council Reg No) لازمی درج کریں');
+      return;
+    }
     if (signupForm.title && isPureEnglish(signupForm.title.trim())) {
       setErrorMessage('براہ کرم عنوان / ٹائٹل اردو زبان میں درج فرمائیں (مثلاً: ماہر نباض، معالج طب یونانی)');
       return;
     }
-    if (signupForm.address && isPureEnglish(signupForm.address.trim())) {
+    if (!(signupForm.cityName || signupForm.city).trim()) {
+      setErrorMessage('براہ کرم اپنا شہر (City) لازمی منتخب کریں');
+      return;
+    }
+    if (!signupForm.address.trim() || signupForm.address.trim().length < 10) {
+      setErrorMessage('براہ کرم مطب کا تفصیلی پتہ (Detailed Street Address) لازمی درج کریں');
+      return;
+    }
+    if (isPureEnglish(signupForm.address.trim())) {
       setErrorMessage('براہ کرم مطب کا پتہ اردو زبان میں درج فرمائیں');
       return;
     }
-    if (signupForm.about && isPureEnglish(signupForm.about.trim())) {
+    if (!signupForm.qualifications.trim() || signupForm.qualifications.trim().length < 3) {
+      setErrorMessage('براہ کرم اپنی طبی اسناد، ڈگریاں اور تعلیم لازمی درج کریں');
+      return;
+    }
+    if (!isValidSocialLink(signupForm.socialLink)) {
+      setErrorMessage('براہ کرم اپنے فیس بک پیج / آئی ڈی یا یوٹیوب چینل کا درست لنک لازمی درج کریں');
+      return;
+    }
+    if (bioWordCount < 100) {
+      setErrorMessage(`براہ کرم معالج کا تفصیلی تعارف اور طریقہ علاج کم از کم 100 الفاظ میں تحریر کریں (موجودہ الفاظ: ${bioWordCount})`);
+      return;
+    }
+    if (isPureEnglish(signupForm.about.trim())) {
       setErrorMessage('براہ کرم تعارف اور تفصیلات اردو زبان میں درج فرمائیں');
       return;
     }
@@ -259,18 +371,6 @@ export default function DoctorAuthModal({
         setErrorMessage(`براہ کرم مرض یا خصوصیت کا نام اردو میں درج فرمائیں: "${spec}"`);
         return;
       }
-    }
-    if (!signupForm.email.trim() || !signupForm.email.includes('@')) {
-      setErrorMessage('براہ کرم درست ای میل ایڈریس درج کریں');
-      return;
-    }
-    if (!signupForm.password || signupForm.password.length < 6) {
-      setErrorMessage('پاس ورڈ کم از کم 6 ہندسوں یا حروف پر مشتمل ہونا چاہیے');
-      return;
-    }
-    if (signupForm.password !== signupForm.confirmPassword) {
-      setErrorMessage('پاس ورڈز میں مطابقت نہیں ہے');
-      return;
     }
 
     let finalCityName = signupForm.cityName || '';
@@ -315,6 +415,10 @@ export default function DoctorAuthModal({
       treatmentType: signupForm.treatmentType || 'طب یونانی',
       clinicName: signupForm.clinicName.trim(),
       address: signupForm.address.trim() || `${finalCityName}، پاکستان`,
+      googleLocation: signupForm.googleLocation.trim(),
+      socialLink: signupForm.socialLink.trim(),
+      facebook: /(facebook\.com|fb\.com|fb\.watch)/i.test(signupForm.socialLink) ? signupForm.socialLink.trim() : '',
+      youtube: /(youtube\.com|youtu\.be)/i.test(signupForm.socialLink) ? signupForm.socialLink.trim() : '',
       timing: signupForm.timing.trim() || 'روزانہ: شام 4:00 تا رات 9:00',
       fee: Number(signupForm.fee) || 500,
       onlineFee: Number(signupForm.onlineFee) || 800,
@@ -690,203 +794,337 @@ export default function DoctorAuthModal({
               </div>
             </div>
 
-            {/* Profile Picture Upload with Auto-compression & Media Library Integration */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4">
-              <div className="relative w-20 h-20 rounded-2xl overflow-hidden border-2 border-emerald-500/40 shadow-xs bg-white shrink-0 flex items-center justify-center">
-                <img
-                  src={signupForm.image || '/images/default_doctor.webp'}
-                  alt="Profile Preview"
-                  className="w-full h-full object-cover"
-                  onError={(e) => { e.target.src = '/images/default_doctor.webp'; }}
-                />
-                {isUploadingSignupPhoto && (
-                  <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-white">
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  </div>
+            {/* Progressive Completion Bar */}
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-simple">
+              <span className="font-bold text-slate-700">
+                رجسٹریشن مراحل (ہر لازمی مرحلہ مکمل کرنے پر اگلا خانہ خود بخود کھل جائے گا):
+              </span>
+              <div className="flex items-center gap-1.5">
+                {[step1Done, step2Done, step3Done, step4Done, step5Done, step6Done].map((done, idx) => (
+                  <span
+                    key={idx}
+                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold border transition-all ${
+                      done
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white text-slate-400 border-slate-200'
+                    }`}
+                  >
+                    {done ? '✓' : idx + 1}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* ===================================================== */}
+            {/* STEP 1: MANDATORY CLEAR PROFILE PICTURE */}
+            {/* ===================================================== */}
+            <div className={`rounded-2xl p-4 border-2 transition-all space-y-3 ${step1Done ? 'bg-emerald-50/40 border-emerald-400' : 'bg-amber-50/40 border-amber-300'}`}>
+              <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${step1Done ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'}`}>
+                    {step1Done ? '✓' : '1'}
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-800 font-simple">
+                    مرحلہ 1: واضح انسانی پروفائل تصویر (لازمی) *
+                  </h4>
+                </div>
+                {step1Done ? (
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1 font-simple">
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    مکمل
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full font-simple">
+                    لازمی اپلوڈ کریں
+                  </span>
                 )}
               </div>
 
-              <div className="flex-1 space-y-1.5 text-center sm:text-right">
-                <label className="block text-xs font-bold text-slate-800 font-simple">
-                  پروفائل تصویر (Profile Picture):
-                </label>
-                <p className="text-[11px] text-slate-500 leading-tight">
-                  پاسپورٹ سائز یا واضح چہرے والی تصویر منتخب کریں۔ 1MB یا زیادہ سائز کی تصویر سسٹم خودکار طور پر کمپریس کر کے میڈیا لائبریری میں شامل کر دے گا۔
-                </p>
-
-                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
-                  <input
-                    type="file"
-                    ref={signupFileInputRef}
-                    onChange={handleSignupPhotoUpload}
-                    accept="image/*"
-                    className="hidden"
+              <div className="flex flex-col sm:flex-row items-center gap-4">
+                <div className="relative w-20 h-20 rounded-2xl overflow-hidden border-2 border-emerald-500/40 shadow-xs bg-white shrink-0 flex items-center justify-center">
+                  <img
+                    src={signupForm.image || '/images/default_doctor.webp'}
+                    alt="Profile Preview"
+                    className="w-full h-full object-cover"
+                    onError={(e) => { e.target.src = '/images/default_doctor.webp'; }}
                   />
-                  <button
-                    type="button"
-                    disabled={isUploadingSignupPhoto}
-                    onClick={() => signupFileInputRef.current?.click()}
-                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>تصویر اپلوڈ کریں</span>
-                  </button>
-
-                  {signupForm.image && signupForm.image !== '/images/default_doctor.webp' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSignupForm(prev => ({ ...prev, image: '/images/default_doctor.webp' }));
-                        setPhotoCompressionNotice('');
-                      }}
-                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-red-50 hover:text-red-600 text-slate-600 rounded-xl text-xs font-bold transition-all border border-slate-200"
-                    >
-                      تصویر ہٹائیں
-                    </button>
+                  {isUploadingSignupPhoto && (
+                    <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-white">
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    </div>
                   )}
                 </div>
 
-                {photoCompressionNotice && (
-                  <p className="text-[11px] text-emerald-700 font-bold font-simple pt-1 flex items-center gap-1">
-                    <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>{photoCompressionNotice}</span>
+                <div className="flex-1 space-y-1.5 text-center sm:text-right">
+                  <p className="text-xs font-bold text-red-700 leading-relaxed font-simple">
+                    ⚠️ براہ کرم اپنی صاف اور واضح انسانی تصویر پروفائل میں لگائیں جس میں آپ کا چہرہ واضح نظر آرہا ہو۔ بغیر صاف تصویر کے رجسٹریشن ممکن نہیں۔
                   </p>
-                )}
+                  <p className="text-[11px] text-slate-500 leading-tight">
+                    1MB یا زیادہ سائز کی تصویر سسٹم خودکار طور پر کمپریس کر کے محفوظ کر لے گا۔
+                  </p>
+
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                    <input
+                      type="file"
+                      ref={signupFileInputRef}
+                      onChange={handleSignupPhotoUpload}
+                      accept="image/*"
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={isUploadingSignupPhoto}
+                      onClick={() => signupFileInputRef.current?.click()}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>اپنی صاف تصویر اپلوڈ کریں</span>
+                    </button>
+
+                    {signupForm.image && signupForm.image !== '/images/default_doctor.webp' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSignupForm(prev => ({ ...prev, image: '/images/default_doctor.webp' }));
+                          setPhotoCompressionNotice('');
+                        }}
+                        className="px-2.5 py-1.5 bg-slate-100 hover:bg-red-50 hover:text-red-600 text-slate-600 rounded-xl text-xs font-bold transition-all border border-slate-200"
+                      >
+                        تصویر ہٹائیں
+                      </button>
+                    )}
+                  </div>
+
+                  {photoCompressionNotice && (
+                    <p className="text-[11px] text-emerald-700 font-bold font-simple pt-1 flex items-center gap-1">
+                      <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>{photoCompressionNotice}</span>
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  پورا نام (مع القاب - صرف اردو میں): *
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+            {/* ===================================================== */}
+            {/* STEP 2: PERSONAL & ACCOUNT INFO */}
+            {/* ===================================================== */}
+            <div className={`rounded-2xl p-4 border-2 transition-all space-y-4 ${
+              !step1Done
+                ? 'bg-slate-100/80 border-slate-200 opacity-55 pointer-events-none select-none'
+                : step2Done
+                  ? 'bg-emerald-50/30 border-emerald-400'
+                  : 'bg-white border-blue-300 shadow-xs'
+            }`}>
+              <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${step2Done ? 'bg-emerald-600 text-white' : step1Done ? 'bg-blue-600 text-white' : 'bg-slate-300 text-slate-600'}`}>
+                    {step2Done ? '✓' : '2'}
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-800 font-simple">
+                    مرحلہ 2: نام، رابطہ اور اکاؤنٹ کی معلومات (لازمی) *
+                  </h4>
+                </div>
+                {!step1Done ? (
+                  <span className="text-[11px] text-slate-500 flex items-center gap-1 font-simple">
+                    <Lock className="w-3 h-3" /> پہلے تصویر اپلوڈ کریں
+                  </span>
+                ) : step2Done ? (
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1 font-simple">
+                    <CheckCircle className="w-3.5 h-3.5" /> مکمل
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    پورا نام (مع القاب - صرف اردو میں): *
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="text"
+                      required
+                      disabled={!step1Done}
+                      value={signupForm.name}
+                      onChange={(e) => setSignupForm({ ...signupForm, name: e.target.value })}
+                      placeholder="مثال: حکیم محمد احمد صدیقی"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple font-bold"
+                    />
+                  </div>
+                  {signupForm.name && isPureEnglish(signupForm.name) && (
+                    <p className="text-[11px] text-amber-700 mt-1 font-simple">
+                      ⚠️ برائے مہربانی اپنا نام صرف اردو رسم الخط میں لکھیں۔
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    طبیب کا عنوان / ٹائٹل:
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!step1Done}
+                    value={signupForm.title}
+                    onChange={(e) => setSignupForm({ ...signupForm, title: e.target.value })}
+                    placeholder="مثال: ماہر نباض، معالج قانون مفرد اعضاء"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    ای میل ایڈریس (Email Address): *
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="email"
+                      required
+                      disabled={!step1Done}
+                      value={signupForm.email}
+                      onChange={(e) => setSignupForm({ ...signupForm, email: e.target.value })}
+                      placeholder="doctor@example.com"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    واٹس ایپ / رابطہ نمبر: *
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="tel"
+                      required
+                      disabled={!step1Done}
+                      value={signupForm.whatsapp}
+                      onChange={(e) => setSignupForm({ ...signupForm, whatsapp: e.target.value })}
+                      placeholder="03001234567"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    پاس ورڈ (کم از کم 6 ہندسے): *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      disabled={!step1Done}
+                      value={signupForm.password}
+                      onChange={(e) => setSignupForm({ ...signupForm, password: e.target.value })}
+                      placeholder="••••••••"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    پاس ورڈ کی تصدیق: *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      disabled={!step1Done}
+                      value={signupForm.confirmPassword}
+                      onChange={(e) => setSignupForm({ ...signupForm, confirmPassword: e.target.value })}
+                      placeholder="••••••••"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
+                    />
+                  </div>
+                  {signupForm.confirmPassword && signupForm.password !== signupForm.confirmPassword && (
+                    <p className="text-[11px] text-red-600 mt-1 font-simple">⚠️ پاس ورڈز آپس میں نہیں مل رہے</p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* ===================================================== */}
+            {/* STEP 3: CLINIC NAME & COUNCIL REG NO */}
+            {/* ===================================================== */}
+            <div className={`rounded-2xl p-4 border-2 transition-all space-y-4 ${
+              !(step1Done && step2Done)
+                ? 'bg-slate-100/80 border-slate-200 opacity-55 pointer-events-none select-none'
+                : step3Done
+                  ? 'bg-emerald-50/30 border-emerald-400'
+                  : 'bg-white border-blue-300 shadow-xs'
+            }`}>
+              <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${step3Done ? 'bg-emerald-600 text-white' : (step1Done && step2Done) ? 'bg-blue-600 text-white' : 'bg-slate-300 text-slate-600'}`}>
+                    {step3Done ? '✓' : '3'}
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-800 font-simple">
+                    مرحلہ 3: مطب / کلینک اور قومی کونسل رجسٹریشن نمبر (لازمی) *
+                  </h4>
+                </div>
+                {!(step1Done && step2Done) ? (
+                  <span className="text-[11px] text-slate-500 flex items-center gap-1 font-simple">
+                    <Lock className="w-3 h-3" /> پہلے مرحلہ 2 مکمل کریں
+                  </span>
+                ) : step3Done ? (
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1 font-simple">
+                    <CheckCircle className="w-3.5 h-3.5" /> مکمل
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    مطب / کلینک کا نام (Clinic Name - صرف اردو میں): *
+                  </label>
+                  <div className="relative">
+                    <Building2 className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <input
+                      type="text"
+                      required
+                      disabled={!(step1Done && step2Done)}
+                      value={signupForm.clinicName}
+                      onChange={(e) => setSignupForm({ ...signupForm, clinicName: e.target.value })}
+                      placeholder="مثال: الشفاء مطب و ہربل ریسرچ سینٹر"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple"
+                    />
+                  </div>
+                  {signupForm.clinicName && isPureEnglish(signupForm.clinicName) && (
+                    <p className="text-[11px] text-amber-700 mt-1 font-simple">
+                      ⚠️ برائے مہربانی مطب کا نام صرف اردو رسم الخط میں لکھیں۔
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    قومی کونسل برائے طب رجسٹریشن نمبر (Council Reg No): *
+                  </label>
                   <input
                     type="text"
                     required
-                    value={signupForm.name}
-                    onChange={(e) => setSignupForm({ ...signupForm, name: e.target.value })}
-                    placeholder="مثال: حکیم محمد احمد صدیقی"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple font-bold"
+                    disabled={!(step1Done && step2Done)}
+                    value={signupForm.councilRegNo}
+                    onChange={(e) => setSignupForm({ ...signupForm, councilRegNo: e.target.value })}
+                    placeholder="مثال: NCT-12345"
+                    dir="ltr"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
                   />
                 </div>
-                {signupForm.name && /[a-zA-Z]/.test(signupForm.name) && !/[\u0600-\u06FF]/.test(signupForm.name) && (
-                  <p className="text-[11px] text-amber-700 mt-1 font-simple flex items-center gap-1">
-                    ⚠️ برائے مہربانی اپنا نام صرف اردو رسم الخط میں لکھیں۔
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  طبیب کا عنوان / ٹائٹل:
-                </label>
-                <input
-                  type="text"
-                  value={signupForm.title}
-                  onChange={(e) => setSignupForm({ ...signupForm, title: e.target.value })}
-                  placeholder="مثال: ماہر نباض، معالج قانون مفرد اعضاء"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  ای میل ایڈریس (Email Address): *
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
-                  <input
-                    type="email"
-                    required
-                    value={signupForm.email}
-                    onChange={(e) => setSignupForm({ ...signupForm, email: e.target.value })}
-                    placeholder="doctor@example.com"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  واٹس ایپ / رابطہ نمبر: *
-                </label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
-                  <input
-                    type="tel"
-                    required
-                    value={signupForm.whatsapp}
-                    onChange={(e) => setSignupForm({ ...signupForm, whatsapp: e.target.value })}
-                    placeholder="03001234567"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  پاس ورڈ (کم از کم 6 ہندسے): *
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={signupForm.password}
-                    onChange={(e) => setSignupForm({ ...signupForm, password: e.target.value })}
-                    placeholder="••••••••"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  پاس ورڈ کی تصدیق: *
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={signupForm.confirmPassword}
-                    onChange={(e) => setSignupForm({ ...signupForm, confirmPassword: e.target.value })}
-                    placeholder="••••••••"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* City Selection Combobox */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  شہر کا انتخاب یا نیا شامل کریں: *
-                </label>
-                <CityCombobox
-                  cities={citiesList || CITIES}
-                  selectedCityId={signupForm.city}
-                  onSelectCity={(cityId, cityName) => {
-                    setSignupForm({ ...signupForm, city: cityId, cityName: cityName });
-                  }}
-                  onAddNewCity={(cityName) => {
-                    if (onAddCity) {
-                      const newC = onAddCity(cityName);
-                      if (newC) {
-                        setSignupForm({ ...signupForm, city: newC.id, cityName: newC.name });
-                      }
-                    }
-                  }}
-                />
               </div>
 
               <div>
@@ -894,6 +1132,7 @@ export default function DoctorAuthModal({
                   طریقہ علاج (System of Medicine): *
                 </label>
                 <select
+                  disabled={!(step1Done && step2Done)}
                   value={signupForm.treatmentType}
                   onChange={(e) => setSignupForm({ ...signupForm, treatmentType: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple font-bold"
@@ -905,52 +1144,160 @@ export default function DoctorAuthModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* ===================================================== */}
+            {/* STEP 4: CITY, DETAILED ADDRESS & GOOGLE LOCATION */}
+            {/* ===================================================== */}
+            <div className={`rounded-2xl p-4 border-2 transition-all space-y-4 ${
+              !(step1Done && step2Done && step3Done)
+                ? 'bg-slate-100/80 border-slate-200 opacity-55 pointer-events-none select-none'
+                : step4Done
+                  ? 'bg-emerald-50/30 border-emerald-400'
+                  : 'bg-white border-blue-300 shadow-xs'
+            }`}>
+              <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${step4Done ? 'bg-emerald-600 text-white' : (step1Done && step2Done && step3Done) ? 'bg-blue-600 text-white' : 'bg-slate-300 text-slate-600'}`}>
+                    {step4Done ? '✓' : '4'}
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-800 font-simple">
+                    مرحلہ 4: شہر، تفصیلی پتہ اور گوگل لوکیشن (لازمی) *
+                  </h4>
+                </div>
+                {!(step1Done && step2Done && step3Done) ? (
+                  <span className="text-[11px] text-slate-500 flex items-center gap-1 font-simple">
+                    <Lock className="w-3 h-3" /> پہلے مرحلہ 3 مکمل کریں
+                  </span>
+                ) : step4Done ? (
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1 font-simple">
+                    <CheckCircle className="w-3.5 h-3.5" /> مکمل
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    شہر (City - انتخاب یا نیا شامل کریں): *
+                  </label>
+                  <CityCombobox
+                    cities={citiesList || CITIES}
+                    selectedCityId={signupForm.city}
+                    onSelectCity={(cityId, cityName) => {
+                      setSignupForm({ ...signupForm, city: cityId, cityName: cityName });
+                    }}
+                    onAddNewCity={(cityName) => {
+                      if (onAddCity) {
+                        const newC = onAddCity(cityName);
+                        if (newC) {
+                          setSignupForm({ ...signupForm, city: newC.id, cityName: newC.name });
+                        }
+                      }
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                    گوگل لوکیشن (Google Maps Location):
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <MapPin className="w-4 h-4 text-emerald-600 absolute right-3 top-2.5" />
+                      <input
+                        type="text"
+                        disabled={!(step1Done && step2Done && step3Done)}
+                        value={signupForm.googleLocation}
+                        onClick={() => {
+                          if (!signupForm.googleLocation && !isDetectingLocation) {
+                            handleDetectGoogleLocation();
+                          }
+                        }}
+                        onChange={(e) => setSignupForm({ ...signupForm, googleLocation: e.target.value })}
+                        placeholder="کلک کریں یا گوگل میپس لنک پیسٹ کریں"
+                        dir="ltr"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!(step1Done && step2Done && step3Done) || isDetectingLocation}
+                      onClick={handleDetectGoogleLocation}
+                      title="موجودہ گوگل لوکیشن خودکار حاصل کریں"
+                      className="px-2.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      {isDetectingLocation ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Navigation className="w-3.5 h-3.5" />}
+                      <span className="hidden sm:inline">لوکیشن</span>
+                    </button>
+                  </div>
+                  {locationNotice && (
+                    <p className="text-[11px] text-emerald-700 mt-1 font-simple">{locationNotice}</p>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  مطب / کلینک کا نام (صرف اردو میں): *
+                  تفصیلی پتہ (Detailed Street Address - صرف اردو میں): *
                 </label>
                 <div className="relative">
-                  <Building2 className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                  <MapPin className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
                   <input
                     type="text"
                     required
-                    value={signupForm.clinicName}
-                    onChange={(e) => setSignupForm({ ...signupForm, clinicName: e.target.value })}
-                    placeholder="مثال: الشفاء مطب و ہربل ریسرچ سینٹر"
+                    disabled={!(step1Done && step2Done && step3Done)}
+                    value={signupForm.address}
+                    onChange={(e) => setSignupForm({ ...signupForm, address: e.target.value })}
+                    placeholder="مثال: دکان نمبر 4، مین بازار، بالمقابل جناح ہسپتال، لاہور"
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple"
                   />
                 </div>
-                {signupForm.clinicName && /[a-zA-Z]/.test(signupForm.clinicName) && !/[\u0600-\u06FF]/.test(signupForm.clinicName) && (
-                  <p className="text-[11px] text-amber-700 mt-1 font-simple flex items-center gap-1">
-                    ⚠️ برائے مہربانی مطب کا نام صرف اردو رسم الخط میں لکھیں۔
+                {signupForm.address && isPureEnglish(signupForm.address) && (
+                  <p className="text-[11px] text-amber-700 mt-1 font-simple">
+                    ⚠️ برائے مہربانی مطب کا تفصیلی پتہ اردو زبان میں درج فرمائیں۔
                   </p>
                 )}
               </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
-                  نیشنل کونسل فار طب (NCT) رجسٹریشن نمبر:
-                </label>
-                <input
-                  type="text"
-                  value={signupForm.councilRegNo}
-                  onChange={(e) => setSignupForm({ ...signupForm, councilRegNo: e.target.value })}
-                  placeholder="مثال: NCT-12345" dir="ltr"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
-                />
-              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div className="sm:col-span-2 space-y-1.5">
+            {/* ===================================================== */}
+            {/* STEP 5: QUALIFICATIONS & SOCIAL MEDIA LINK */}
+            {/* ===================================================== */}
+            <div className={`rounded-2xl p-4 border-2 transition-all space-y-4 ${
+              !(step1Done && step2Done && step3Done && step4Done)
+                ? 'bg-slate-100/80 border-slate-200 opacity-55 pointer-events-none select-none'
+                : step5Done
+                  ? 'bg-emerald-50/30 border-emerald-400'
+                  : 'bg-white border-blue-300 shadow-xs'
+            }`}>
+              <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${step5Done ? 'bg-emerald-600 text-white' : (step1Done && step2Done && step3Done && step4Done) ? 'bg-blue-600 text-white' : 'bg-slate-300 text-slate-600'}`}>
+                    {step5Done ? '✓' : '5'}
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-800 font-simple">
+                    مرحلہ 5: طبی اسناد، ڈگریاں اور فیس بک / یوٹیوب لنک (لازمی) *
+                  </h4>
+                </div>
+                {!(step1Done && step2Done && step3Done && step4Done) ? (
+                  <span className="text-[11px] text-slate-500 flex items-center gap-1 font-simple">
+                    <Lock className="w-3 h-3" /> پہلے مرحلہ 4 مکمل کریں
+                  </span>
+                ) : step5Done ? (
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1 font-simple">
+                    <CheckCircle className="w-3.5 h-3.5" /> مکمل
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700 mb-1 font-simple flex items-center justify-between">
-                  <span>ڈگریوں کے نام (Medical / Tibbi Degrees): *</span>
+                  <span>طبی اسناد، ڈگریاں و تعلیم (Medical / Tibbi Degrees): *</span>
                   <span className="text-[10px] text-slate-400 font-sans">اسناد و قابلیت</span>
                 </label>
                 <input
                   type="text"
                   required
+                  disabled={!(step1Done && step2Done && step3Done && step4Done)}
                   value={signupForm.qualifications}
                   onChange={(e) => setSignupForm({ ...signupForm, qualifications: e.target.value })}
                   placeholder="مثال: فاضل طب والجراحت (FTJ)، BEMS، DHMS"
@@ -983,6 +1330,86 @@ export default function DoctorAuthModal({
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
+                  فیس بک پیج / آئی ڈی یا یوٹیوب چینل کا لنک (لازمی): *
+                </label>
+                <div className="relative">
+                  <Globe className="w-4 h-4 text-blue-600 absolute right-3 top-3" />
+                  <input
+                    type="url"
+                    required
+                    disabled={!(step1Done && step2Done && step3Done && step4Done)}
+                    value={signupForm.socialLink}
+                    onChange={(e) => setSignupForm({ ...signupForm, socialLink: e.target.value })}
+                    placeholder="https://facebook.com/yourpage یا https://youtube.com/@yourchannel"
+                    dir="ltr"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
+                  />
+                </div>
+                {signupForm.socialLink && !isValidSocialLink(signupForm.socialLink) && (
+                  <p className="text-[11px] text-amber-700 mt-1 font-simple">
+                    ⚠️ براہ کرم درست Facebook یا YouTube لنک درج کریں (مثلاً: https://facebook.com/username یا https://youtube.com/@channel)
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* ===================================================== */}
+            {/* STEP 6: MANDATORY DOCTOR BIO (MIN 100 WORDS) */}
+            {/* ===================================================== */}
+            <div className={`rounded-2xl p-4 border-2 transition-all space-y-3 ${
+              !(step1Done && step2Done && step3Done && step4Done && step5Done)
+                ? 'bg-slate-100/80 border-slate-200 opacity-55 pointer-events-none select-none'
+                : step6Done
+                  ? 'bg-emerald-50/30 border-emerald-400'
+                  : 'bg-white border-blue-300 shadow-xs'
+            }`}>
+              <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${step6Done ? 'bg-emerald-600 text-white' : (step1Done && step2Done && step3Done && step4Done && step5Done) ? 'bg-blue-600 text-white' : 'bg-slate-300 text-slate-600'}`}>
+                    {step6Done ? '✓' : '6'}
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-800 font-simple">
+                    مرحلہ 6: معالج کا تفصیلی تعارف اور طریقہ علاج (کم از کم 100 الفاظ - لازمی) *
+                  </h4>
+                </div>
+                {!(step1Done && step2Done && step3Done && step4Done && step5Done) ? (
+                  <span className="text-[11px] text-slate-500 flex items-center gap-1 font-simple">
+                    <Lock className="w-3 h-3" /> پہلے مرحلہ 5 مکمل کریں
+                  </span>
+                ) : (
+                  <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full font-simple ${
+                    bioWordCount >= 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'
+                  }`}>
+                    {bioWordCount} / 100 الفاظ {bioWordCount >= 100 ? '✓' : ''}
+                  </span>
+                )}
+              </div>
+
+              <textarea
+                rows={5}
+                required
+                disabled={!(step1Done && step2Done && step3Done && step4Done && step5Done)}
+                value={signupForm.about}
+                onChange={(e) => setSignupForm({ ...signupForm, about: e.target.value })}
+                placeholder="اپنے مطب کی تاریخ، تعلیمی پس منظر، طریقہ علاج (طب یونانی / قانون مفرد اعضاء / ہربل)، خاص مہارت اور مریضوں کے لیے خدمات کم از کم 100 اردو الفاظ میں تفصیل سے تحریر فرمائیں..."
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-simple leading-relaxed"
+              />
+              {signupForm.about && isPureEnglish(signupForm.about) && (
+                <p className="text-[11px] text-amber-700 font-simple">
+                  ⚠️ براہ کرم اپنا تعارف اردو زبان میں تحریر فرمائیں۔
+                </p>
+              )}
+              {bioWordCount > 0 && bioWordCount < 100 && (
+                <p className="text-[11px] text-amber-700 font-simple">
+                  مزید کم از کم <strong>{100 - bioWordCount}</strong> الفاظ لکھیں تاکہ رجسٹریشن بٹن فعال ہو سکے۔
+                </p>
+              )}
+            </div>
+
+            {/* Optional Extra Clinic Details (Experience, Fees) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1 font-simple">
                   طبی تجربہ (سال):
@@ -1189,10 +1616,21 @@ export default function DoctorAuthModal({
 
             <button
               type="submit"
-              className={`w-full ${isNavy ? 'bg-gradient-to-r from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800' : 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800'} text-white font-bold py-3.5 rounded-2xl text-sm transition-all shadow-md font-h2 active:scale-98 flex items-center justify-center gap-2`}
+              disabled={!allStepsDone || !signupForm.agreedToTerms}
+              className={`w-full ${
+                !allStepsDone || !signupForm.agreedToTerms
+                  ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                  : isNavy
+                    ? 'bg-gradient-to-r from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 text-white shadow-md active:scale-98'
+                    : 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white shadow-md active:scale-98'
+              } font-bold py-3.5 rounded-2xl text-sm transition-all font-h2 flex items-center justify-center gap-2`}
             >
-              <CheckCircle className="w-5 h-5" />
-              <span>رجسٹریشن مکمل کریں اور درخواست جمع کریں</span>
+              {allStepsDone ? <CheckCircle className="w-5 h-5" /> : <Lock className="w-4 h-4" />}
+              <span>
+                {allStepsDone
+                  ? 'رجسٹریشن مکمل کریں اور درخواست جمع کریں'
+                  : 'تمام 6 لازمی مراحل مکمل کریں'}
+              </span>
             </button>
 
           </form>
